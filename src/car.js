@@ -71,7 +71,13 @@ export async function loadCarModel(url) {
     car.add(pivot); wheels.push({ pivot, spin, front, x, z, dir: x < 0 ? -1 : 1 });
   }
   car.add(contactShadow());
-  car.userData = { wheels, parts, mats, body, headMat: mats.head, tailMat: mats.tail };
+  // halos des optiques (sprites additifs) : remplacent un bloom plein écran, bien plus coûteux
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64; const c2 = cv.getContext('2d'), gr = c2.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.18, 'rgba(255,255,255,0.45)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  c2.fillStyle = gr; c2.fillRect(0, 0, 64, 64); const glowTex = new THREE.CanvasTexture(cv);
+  const halo = (color, x, y, z, size) => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0, fog: false })); s.position.set(x, y, z); s.scale.setScalar(size); s.renderOrder = 6; s.visible = false; body.add(s); return s; };
+  const glow = { head: [halo('#fff0d0', 0.62, 0.56, 2.24, 1.5), halo('#fff0d0', -0.62, 0.56, 2.24, 1.5)], tail: [halo('#ff2a14', 0.55, 0.83, -2.3, 1.1), halo('#ff2a14', -0.55, 0.83, -2.3, 1.1)] };
+  car.userData = { wheels, parts, mats, body, glow, headMat: mats.head, tailMat: mats.tail };
   return car;
 }
 export function disposeCarModel(car) {

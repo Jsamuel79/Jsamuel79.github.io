@@ -36,3 +36,7 @@ fondus courts aux deux bouts des bruitages. Les ambiances n'ont pas de fondu : `
 
 Sans fichier, calculés par `audio.js` (propres au projet) : cygne (`swan`), moteur, roulement, vent de vitesse, glisse,
 chocs sourds, grillons.
+| textures/aerial_grass_rock.webp | Poly Haven, `aerial_grass_rock` 1k (couleur), converti en WebP par `outils/preparer-assets.mjs` : https://polyhaven.com/a/aerial_grass_rock | CC0 1.0 | Poly Haven |
+| textures/rocky_trail.webp | Poly Haven, `rocky_trail` 1k (couleur), converti en WebP : https://polyhaven.com/a/rocky_trail | CC0 1.0 | Poly Haven |
+| textures/rock_face.webp | Poly Haven, `rock_face` 1k (couleur), converti en WebP : https://polyhaven.com/a/rock_face | CC0 1.0 | Poly Haven |
+| decor/rocks.glb | Poly Haven, `rock_moss_set_01` 1k, simplifié (4 600 triangles) et compressé (meshopt, WebP) par `outils/preparer-assets.mjs` : https://polyhaven.com/a/rock_moss_set_01 | CC0 1.0 | Poly Haven |

@@ -25,6 +25,8 @@ void main() {
   float a = smoothstep(1.0, 0.15, d) * vA;
   if (a < 0.004) discard;
   gl_FragColor = vec4(uCol, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 export class Dust {
@@ -70,7 +72,10 @@ void main() {
 }`;
 const FF_FRAG = /* glsl */ `
 precision highp float; varying float vA;
-void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = pow(max(1.0 - d, 0.0), 2.0) * vA; if (a < 0.01) discard; gl_FragColor = vec4(vec3(0.85, 1.0, 0.45) * a * 1.6, a); }`;
+void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = pow(max(1.0 - d, 0.0), 2.0) * vA; if (a < 0.01) discard; gl_FragColor = vec4(vec3(0.85, 1.0, 0.45) * a * 2.6, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
 
 export class Fireflies {
   constructor(count, heightTex) {

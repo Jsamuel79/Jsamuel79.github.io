@@ -22,7 +22,7 @@ float fbm(vec2 p) { p *= 0.35; float s = texture2D(uNoise, p).r * 0.55 + texture
 void main() {
   vec3 d = normalize(vDir);
   float up = max(d.y, 0.0);
-  vec3 col = mix(uHorizon, uZenith, pow(up, 0.55));
+  vec3 col = mix(uHorizon, uZenith, pow(up, 0.42));
   col = mix(col, uHorizon, smoothstep(0.0, -0.2, d.y)); // sous l'horizon : couleur de brume
   // halo autour du soleil, plus rouge près de l'horizon
   float sd = max(dot(d, uSunDir), 0.0);
@@ -53,6 +53,8 @@ void main() {
     col = mix(col, cloudCol, cl * 0.92);
   }
   gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -60,7 +62,7 @@ const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a
 // Couleurs en espace linéaire (le shader écrit directement en linéaire ; le rendu applique le tone mapping).
 const NIGHT = { z: [0.002, 0.004, 0.014], h: [0.012, 0.018, 0.04] };
 const DUSK = { z: [0.03, 0.06, 0.2], h: [0.95, 0.32, 0.12] };
-const DAY = { z: [0.06, 0.2, 0.72], h: [0.5, 0.68, 0.9] };
+const DAY = { z: [0.08, 0.22, 0.62], h: [0.62, 0.76, 0.92] };
 
 // Bruit tuilable (somme de bruits de valeur périodiques) : lu par les nuages, à la place d'un fbm calculé pixel par pixel.
 function noiseTexture() {
@@ -89,13 +91,14 @@ export class Sky {
     this.envScene = new THREE.Scene();
     const m2 = new THREE.Mesh(this.geometry, this.material); m2.scale.setScalar(900); m2.frustumCulled = false;
     this.envScene.add(m2);
-    this.horizon = new THREE.Color(); this.zenith = new THREE.Color(); this.sunColor = new THREE.Color();
+    this.horizon = new THREE.Color(); this.zenith = new THREE.Color(); this.sunColor = new THREE.Color(); this.sunDir = new THREE.Vector3(0, 1, 0);
     this.nightness = 1; this.daylight = 0;
   }
 
   // e = hauteur du soleil (sinus de l'élévation, -1..1)
   update(sunDir, time) {
     const e = sunDir.y;
+    this.sunDir.copy(sunDir);
     const tDusk = smooth(-0.2, 0.02, e), tDay = smooth(0.02, 0.4, e);
     const z = lerp3(lerp3(NIGHT.z, DUSK.z, tDusk), DAY.z, tDay);
     const h = lerp3(lerp3(NIGHT.h, DUSK.h, tDusk), DAY.h, tDay);
