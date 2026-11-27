@@ -146,13 +146,16 @@ export function pickFish(rnd = Math.random) {
   return { species: sp, cm: Math.round(sp.min + (sp.max - sp.min) * rnd() ** 1.4) };
 }
 export const TIMES = { casting: 0.9, reeling: 1.3, showing: 3.2, releasing: 0.9 };
+export const RETURN_GUARD = 1; // s après la fin d'une pêche pendant lesquelles le bouton retour est ignoré (toucher parti en retard)
 
 // États : idle -> casting -> waiting -> bite -> reeling -> showing -> releasing -> idle.
 // press() et update() rendent la liste des événements : cast, landed, nibble, bite, early, missed, moved, hooked, caught, release, released.
 export function makeFishing({ rnd = Math.random, window = 1.25 } = {}) {
   const f = { state: 'idle', t: 0, wait: 0, nibbles: [], fish: null, count: 0, window };
-  const go = (state) => { f.state = state; f.t = 0; };
-  f.cancel = () => { go('idle'); f.fish = null; };
+  let ended = false; // vrai quand le repos fait suite à une pêche (pas au départ ni après cancel)
+  const go = (state) => { ended = state === 'idle'; f.state = state; f.t = 0; };
+  f.justEnded = () => ended && f.t < RETURN_GUARD;
+  f.cancel = () => { go('idle'); ended = false; f.fish = null; };
   f.press = () => {
     switch (f.state) {
       case 'idle': go('casting'); return ['cast'];

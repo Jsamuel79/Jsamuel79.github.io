@@ -24,7 +24,7 @@ void main() {
 const FRAG = /* glsl */ `
 precision highp float;
 ${GLSL_HEIGHT}
-uniform float uTime, uAmp, uLevel, uFogD; uniform vec3 uZenith, uHorizon, uSunDir, uSunCol, uAmb, uFog;
+uniform float uTime, uAmp, uLevel, uFogD; uniform vec3 uZenith, uHorizon, uSunDir, uSunCol, uAmb, uFog, uNightGlow;
 varying vec3 vWp; varying vec2 vGrad;
 float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
@@ -45,8 +45,10 @@ void main() {
   vec3 body = mix(vec3(0.16, 0.26, 0.20), vec3(0.015, 0.07, 0.09), 1.0 - exp(-depth * 1.1)) * (uAmb + uSunCol * max(uSunDir.y, 0.0) * 0.6);
   float foam = (1.0 - smoothstep(0.02, 0.16, depth)) * smoothstep(0.35, 0.75, vn(vWp.xz * 3.0 + uTime * 0.3) + 0.25 * sin(depth * 60.0 - uTime * 1.5));
   vec3 col = mix(body, skyc, fres) + glint;
+  col += uNightGlow * (0.7 + fres + rip * (n0 - 0.75)); // la nuit seulement (nul le jour) : reflet pâle, ridé, pour que l'eau se lise
   col = mix(col, (uAmb + uSunCol * 0.5) * 0.9, foam * 0.7);
   float alpha = clamp(max(mix(1.0 - exp(-depth * 2.4), 1.0, fres), foam * 0.8) * smoothstep(0.0, 0.03, depth), 0.0, 1.0);
+  alpha = max(alpha, min(uNightGlow.b * 20.0, 0.45) * smoothstep(0.0, 0.1, depth)); // sinon le reflet de nuit disparaît en eau peu profonde
   col = mix(col, uFog, 1.0 - exp(-uFogD * uFogD * dist * dist));
   gl_FragColor = vec4(col, alpha);
   #include <tonemapping_fragment>
@@ -61,7 +63,7 @@ export default {
     amp = ctx.reduced ? 0 : 1;
     const geo = new THREE.RingGeometry(0, LAKE.r + 14, ctx.tierIndex === 2 ? 32 : 72, ctx.tierIndex === 2 ? 8 : 28); geo.rotateX(-Math.PI / 2);
     uniforms = { uHT: { value: ctx.heightTex }, uTime: { value: 0 }, uAmp: { value: amp }, uLevel: { value: WATER_Y }, uFogD: { value: 0.004 },
-      uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() }, uAmb: { value: new THREE.Color() }, uFog: { value: new THREE.Color() } };
+      uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() }, uAmb: { value: new THREE.Color() }, uFog: { value: new THREE.Color() }, uNightGlow: { value: new THREE.Color() } };
     const mat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms, transparent: true, depthWrite: false });
     mesh = new THREE.Mesh(geo, mat); mesh.position.set(LAKE.x, WATER_Y, LAKE.z); mesh.name = 'water'; mesh.renderOrder = 1; mesh.frustumCulled = false;
     scene.add(mesh);
@@ -74,6 +76,7 @@ export default {
     uniforms.uSunDir.value.copy(s.sunDir); uniforms.uSunCol.value.copy(s.sunColor).multiplyScalar(Math.min(1, Math.max(0, s.sunDir.y * 8 + 0.2)));
     uniforms.uAmb.value.copy(s.zenith).lerp(s.horizon, 0.5).multiplyScalar(0.6).addScalar(0.01 + 0.05 * day);
     uniforms.uFog.value.copy(ctx.env.fogColor); uniforms.uFogD.value = ctx.env.fogDensity;
+    uniforms.uNightGlow.value.setRGB(0.007, 0.013, 0.024).multiplyScalar(s.nightness);
   },
   dispose(ctx) { if (mesh) { ctx.scene.remove(mesh); mesh.geometry.dispose(); mesh.material.dispose(); mesh = null; ctx.water = null; } },
 };

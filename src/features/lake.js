@@ -92,7 +92,7 @@ function animateOars(dt) {
 }
 // Rameur et canne : ses mains tiennent les rames, la canne ou le poisson ; il se tourne sur son banc pour pêcher.
 const _hands = [new THREE.Vector3(), new THREE.Vector3()], _up = new THREE.Vector3(0, 1, 0);
-const FISH_HOLD = new THREE.Vector3(0, 1.0, 0.08); // où le poisson est présenté, dans le repère de la barque
+const FISH_HOLD = new THREE.Vector3(-0.6, 0.95, 0.3); // où le poisson est présenté (repère de la barque) : à tribord, hors du visage
 function animateRower(dt, ctx) {
   const { rower, boatView, tackle, fishing: f } = S, rod = tackle.rod;
   rower.group.visible = S.aboard;
@@ -112,11 +112,12 @@ function animateRower(dt, ctx) {
   stow();
   if (f.state === 'showing' || f.state === 'releasing') {
     const half = (S.fish.len || 0.6) * 0.3;
-    if (f.state === 'showing' && f.t > 0.35) { // les deux mains sous le poisson
+    const holding = f.state === 'showing' && f.t > 0.35;
+    if (holding) { // les deux mains sous la moitié la plus proche, le buste tourné vers le poisson
       boatView.group.worldToLocal(a.copy(S.fishPos));
-      b.set(a.x - half, a.y - 0.07, a.z); a.set(a.x + half, a.y - 0.07, a.z);
+      b.set(a.x, a.y - 0.07, a.z); a.set(a.x + half, a.y - 0.07, a.z);
     } else { a.set(0.16, 0.78, 0.18); b.set(-0.16, 0.78, 0.18); }
-    rower.pose(dt, a, b, Math.PI);
+    rower.pose(dt, a, b, holding ? Math.PI + 0.6 : Math.PI);
     return;
   }
   for (const [i, o] of boatView.oars.entries()) _hands[i].set(0, 0, -GRIP).applyEuler(o.pivot.rotation).add(o.pivot.position);
@@ -385,7 +386,8 @@ export default {
       focus: { x: 0, y: 0, z: 0 }, fishPos: new THREE.Vector3(), fishFrom: new THREE.Vector3(), releaseFrom: new THREE.Vector3(), releaseTo: new THREE.Vector3(),
       cam: { yaw: 0, pos: new THREE.Vector3(), look: new THREE.Vector3(), snap: false },
     };
-    S.ui = makeUI({ coarse, onBoard: () => (S.aboard ? disembark(ctx) : board(ctx)), onFish: () => pressFish(ctx) });
+    // bouton retour sourd juste après une pêche : un toucher parti en retard ne doit pas faire quitter la barque (la touche E reste active)
+    S.ui = makeUI({ coarse, onBoard: () => { if (!S.aboard) board(ctx); else if (!S.fishing.justEnded()) disembark(ctx); }, onFish: () => pressFish(ctx) });
     S.onKey = (e) => {
       if (!S || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.code === 'KeyE') { if (S.aboard) disembark(ctx); else board(ctx); }

@@ -61,8 +61,13 @@
     #note { top: calc(var(--top) + 86px); }
     #touch { display: block; }
     #hint, #credits { display: none; }
-    #speedbox { left: 50%; bottom: auto; top: var(--top); transform: translateX(-50%); }
+    #speedbox { left: 50%; bottom: auto; top: var(--top); transform: translateX(-50%); padding: 4px 12px 9px; }
     #speed { font-size: 30px; }
+    #bar-wrap { left: 12px; right: 12px; bottom: 4px; }
+    /* sur ciel clair : fond discret derrière le compteur et la note */
+    #speedbox, #note { background: rgba(11,13,18,.46); border-radius: 10px; color: var(--text); }
+    #note { padding: 6px 10px; max-width: calc(19em + 20px); }
+    #speedbox small { color: var(--text); }
   }
   .for-touch { display: none; }
   @media (pointer: coarse) { .for-touch { display: inline; } .for-keys { display: none; } }

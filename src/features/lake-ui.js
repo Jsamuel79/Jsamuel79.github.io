@@ -3,6 +3,8 @@ const CSS = `
 #lake-top { position: fixed; left: 50%; transform: translateX(-50%); top: calc(max(14px, env(safe-area-inset-top)) + 58px); display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; z-index: 2; text-align: center; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
 #lake-ui { position: fixed; left: 50%; transform: translateX(-50%); bottom: 132px; display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; z-index: 2; text-align: center; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
 #lake-top [hidden], #lake-ui [hidden] { display: none !important; }
+/* place fixe : un bouton absent garde la sienne (invisible, intouchable), l'autre ne vient jamais sous le doigt */
+#lake-ui button[hidden] { display: block !important; visibility: hidden; }
 body.lake-aboard #lake-ui { bottom: 20px; }
 body.lake-aboard #btn-drift { visibility: hidden; }
 #lake-fade { position: fixed; inset: 0; background: var(--ink, #0b0d12); opacity: 0; pointer-events: none; z-index: 4; }
@@ -11,22 +13,22 @@ body.lake-aboard #btn-drift { visibility: hidden; }
 #lake-top .lake-catch small { display: block; font-size: 12.5px; color: var(--text-2, rgba(244,244,242,.75)); }
 #lake-ui .lake-help, #lake-top .lake-help { font-size: 12.5px; color: var(--text-2, rgba(244,244,242,.75)); }
 #lake-ui .lake-row { display: flex; gap: 10px; align-items: center; justify-content: center; }
-#lake-ui button { pointer-events: auto; touch-action: none; min-height: 48px; min-width: 96px; padding: 0 18px; border-radius: 24px; border: 1px solid var(--line, rgba(244,244,242,.35)); background: rgba(11,13,18,.62); color: var(--text, #f4f4f2); font: inherit; font-size: 15px; white-space: nowrap; }
+#lake-ui button { pointer-events: auto; touch-action: none; min-height: 48px; width: 156px; padding: 0 12px; border-radius: 24px; border: 1px solid var(--line, rgba(244,244,242,.35)); background: rgba(11,13,18,.62); color: var(--text, #f4f4f2); font: inherit; font-size: 15px; white-space: nowrap; }
 #lake-ui button:active { background: rgba(244,244,242,.3); }
 #lake-ui button.lake-bite { background: #f4f4f2; color: #0b0d12; text-shadow: none; animation: lake-pulse .45s ease-in-out infinite alternate; }
 #lake-ui kbd { font: inherit; font-size: 11.5px; border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; margin-left: 8px; opacity: .7; }
 @keyframes lake-pulse { to { transform: scale(1.08); } }
 @media (pointer: coarse), (max-width: 600px) { #lake-top { top: calc(max(14px, env(safe-area-inset-top)) + 96px); } }
-@media (pointer: coarse) { #lake-ui, body.lake-aboard #lake-ui { bottom: max(24px, env(safe-area-inset-bottom)); } #lake-ui kbd { display: none; } }
+@media (pointer: coarse) { #lake-ui, body.lake-aboard #lake-ui { bottom: max(24px, env(safe-area-inset-bottom)); } #lake-ui button { width: 128px; } #lake-ui kbd { display: none; } }
 /* téléphone en portrait : les boutons vont entre le manche et la colonne de droite, jamais sur la voiture ni sur la barque */
 @media (pointer: coarse) and (orientation: portrait) {
   #lake-ui, body.lake-aboard #lake-ui { left: auto; transform: none; right: 104px; align-items: flex-end; }
   #lake-ui .lake-row { flex-direction: column-reverse; align-items: stretch; }
-  #lake-ui button { padding: 0 12px; }
+  #lake-ui button { width: 112px; padding: 0; }
 }
 @media (max-height: 520px) { #lake-top { top: 72px; left: max(16px, env(safe-area-inset-left)); transform: none; align-items: flex-start; text-align: left; max-width: 250px; } #lake-top .lake-catch { font-size: 15px; } #lake-ui, body.lake-aboard #lake-ui { bottom: 12px; } #lake-top .lake-help, #lake-ui .lake-help { display: none; } }
 @media (prefers-reduced-motion: reduce) { #lake-ui button.lake-bite { animation: none; } }
-body.lake-aboard #hint, body.lake-aboard #speedbox { visibility: hidden; }
+body.lake-aboard #hint, body.lake-aboard #speedbox, body.lake-aboard #note { visibility: hidden; }
 `;
 
 export function makeUI({ onBoard, onFish, coarse }) {
