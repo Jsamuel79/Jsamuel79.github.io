@@ -6,6 +6,7 @@ import { Dust, Fireflies } from './particles.js';
 import { Input } from './input.js';
 import { height } from './terrain.js';
 import { colliders } from './collide.js';
+import { setupAudio } from './audio.js';
 
 const params = new URLSearchParams(location.search);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -14,6 +15,21 @@ const $ = (id) => document.getElementById(id);
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const lerp = (a, b, t) => a + (b - a) * t;
 const nextFrame = () => new Promise((r) => setTimeout(r, 0));
+
+const audio = setupAudio();
+// Régime et rapport déduits de la vitesse (la physique arcade n'a pas de boîte) : sert uniquement au son.
+const GEARS = [0, 9, 16, 24, 31, 38, 47];
+const audioState = { throttle: 0, speed: 0, rpm: 0, gear: 1, slip: 0, grounded: true, impact: 0, night: 0 };
+function updateAudio(dt, landed) {
+  const v = car.speed, sp = Math.abs(v), reverse = v < -0.4;
+  let g = 1; while (g < 6 && sp > GEARS[g]) g++;
+  const a = audioState;
+  a.throttle = reverse ? inp.brake : inp.throttle; a.speed = v; a.gear = reverse ? -1 : g;
+  a.rpm = Math.min(1, reverse ? sp / 14 : (g === 1 ? sp / GEARS[1] : 0.4 + 0.6 * (sp - GEARS[g - 1]) / (GEARS[g] - GEARS[g - 1])));
+  a.slip = car.grounded ? Math.min(1, car.slip / 8) : 0; a.grounded = car.grounded;
+  a.impact = Math.max(landed ? car.landing : 0, car.hit > 2.5 ? Math.min(1, car.hit / 14) : 0); a.night = sky.nightness;
+  audio.update(a, dt);
+}
 
 // ---------------------------------------------------------------- Niveaux de qualité
 const TIERS = [
@@ -155,6 +171,7 @@ function frame(now) {
   // voiture
   input.read(inp); car.update(dt, inp);
   if (wasGrounded === false && car.grounded && car.landing > 0.15) for (let i = 0; i < 14; i++) dust.spawn(simTime, car.x + (Math.random() - 0.5) * 2, car.y + 0.2, car.z + (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 6, 0.8 + Math.random() * 1.2, (Math.random() - 0.5) * 6, 1.1 + Math.random(), 0.8);
+  updateAudio(dt, wasGrounded === false && car.grounded && car.landing > 0.15);
   wasGrounded = car.grounded;
   if (car.hit > 2.5) { for (let i = 0; i < 10; i++) dust.spawn(simTime, car.x + car.fx * 2 + (Math.random() - 0.5) * 1.5, car.y + 0.5, car.z + car.fz * 2 + (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 4, 0.6 + Math.random(), (Math.random() - 0.5) * 4, 0.9 + Math.random() * 0.8, 0.7); }
   car.hit = 0;
@@ -218,7 +235,7 @@ function frame(now) {
   // HUD
   const kmh = Math.round(Math.abs(car.speed) * 3.6);
   if (kmh !== lastSpeed) { lastSpeed = kmh; hudSpeed.textContent = kmh; $('bar-speed').style.transform = `scaleX(${Math.min(1, kmh / 165)})`; }
-  const tt = fmtTime(hour) + (reduced ? '' : RATES[rateIndex] === 0 ? ' · paused' : RATES[rateIndex] === 4 ? ' · 4×' : '');
+  const tt = fmtTime(hour) + (reduced ? '' : RATES[rateIndex] === 0 ? ', paused' : RATES[rateIndex] === 4 ? ', 4×' : '');
   if (tt !== lastTime) { lastTime = tt; hudTime.textContent = tt; }
   stats.cpu += performance.now() - c0;
 }
@@ -239,7 +256,7 @@ function gpuEnd() {
 // ---------------------------------------------------------------- Pause quand l'onglet est caché
 function start() { if (running) return; running = true; last = performance.now(); raf = requestAnimationFrame(frame); }
 function stop() { running = false; cancelAnimationFrame(raf); }
-document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
+document.addEventListener('visibilitychange', () => { if (document.hidden) { stop(); audio.suspend(); } else { start(); audio.resume(); } });
 
 // ---------------------------------------------------------------- Démarrage
 load().then(() => {

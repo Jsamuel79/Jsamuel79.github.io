@@ -6,7 +6,9 @@ export class Input {
     addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.code;
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(k)) e.preventDefault();
+      // Le bouton du son, s'il a le focus clavier, garde son activation native (Espace, Entrée) : pas de dérapage.
+      if ((k === 'Space' || k === 'Enter') && e.target.closest?.('button:not(.tb)')) return;
+      if (['ArrowUp','ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(k)) e.preventDefault();
       if (!e.repeat) { if (k === 'KeyR') this.onReset(); if (k === 'KeyT') this.onTime(); }
       this.keys.add(k);
     });
