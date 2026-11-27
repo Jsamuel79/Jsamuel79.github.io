@@ -313,13 +313,24 @@ function followCamera(dt, ctx) {
   camera.lookAt(cam.look); camera.updateMatrixWorld();
 }
 
+// Modèle de décor manquant : un maillage sans sommet, à la place du glTF.
+function placeholder() {
+  const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([], 3)), scene = new THREE.Group();
+  scene.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()));
+  return { scene, animations: [] };
+}
+
 // ---------------------------------------------------------------- Module
 export default {
   name: 'lake',
   async init(ctx) {
     const geo = makeGeography(ctx.terrain), root = new THREE.Group(); root.name = 'lake';
+    // Barque, rames et ponton sont indispensables (sans eux, le module est écarté) ; le reste du décor peut manquer.
     const [hull, oar, pier, reeds, flower, leaf, fishGltf] = await Promise.all(
-      ['barque', 'rame', 'ponton', 'roseaux', 'nenuphar', 'nenuphar-feuille', 'poisson-1'].map((n) => ctx.loadGLTF(`models/${n}.glb`)),
+      ['barque', 'rame', 'ponton', 'roseaux', 'nenuphar', 'nenuphar-feuille', 'poisson-1'].map((n, i) => {
+        const file = ctx.loadGLTF(`models/${n}.glb`);
+        return i < 3 ? file : file.catch((e) => { console.warn('lake model', n, e); return placeholder(); });
+      }),
     );
     const owned = [], keep = (x) => { owned.push(x); return x; };
     reeds.scene.traverse((o) => { if (o.isMesh) o.material.color.set('#a9c27a'); });

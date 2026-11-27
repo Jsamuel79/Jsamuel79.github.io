@@ -103,10 +103,34 @@ function makeDeformable(rec) {
   rec.mesh.geometry = geo;
 }
 
+// Math.hypot est plusieurs fois plus lent que la racine dans les boucles par sommet.
+const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
+
+// Même résultat que geo.computeVertexNormals() sur les copies Float32 de la casse, sans accesseur par sommet : le calcul des
+// normales faisait l'essentiel du temps d'un choc. L'attribut normal doit exister.
+export function vertexNormals(geo) {
+  const p = geo.attributes.position.array, n = geo.attributes.normal.array, index = geo.index?.array, count = index ? index.length : p.length / 3;
+  n.fill(0);
+  for (let f = 0; f < count; f += 3) {
+    const a = (index ? index[f] : f) * 3, b = (index ? index[f + 1] : f + 1) * 3, c = (index ? index[f + 2] : f + 2) * 3;
+    const ux = p[c] - p[b], uy = p[c + 1] - p[b + 1], uz = p[c + 2] - p[b + 2];
+    const vx = p[a] - p[b], vy = p[a + 1] - p[b + 1], vz = p[a + 2] - p[b + 2];
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    n[a] += x; n[a + 1] += y; n[a + 2] += z;
+    n[b] += x; n[b + 1] += y; n[b + 2] += z;
+    n[c] += x; n[c + 1] += y; n[c + 2] += z;
+  }
+  for (let k = 0; k < n.length; k += 3) {
+    const l = len3(n[k], n[k + 1], n[k + 2]) || 1;
+    n[k] /= l; n[k + 1] /= l; n[k + 2] /= l;
+  }
+  geo.attributes.normal.needsUpdate = true;
+}
+
 // Déplacement d'un point par un choc : fort sur la face touchée, amorti vers l'intérieur (s) et sur les côtés (lat).
 export function dentWeight(hit, y, R, px, py, pz) {
   const ex = px - hit.x, ey = py - y, ez = pz - hit.z, s = ex * hit.nx + ez * hit.nz;
-  const lat = Math.hypot(ex - s * hit.nx, ey * 0.8, ez - s * hit.nz);
+  const lat = len3(ex - s * hit.nx, ey * 0.8, ez - s * hit.nz);
   if (lat >= R || s >= CRUSH) return 0;
   const w = 1 - lat / R;
   return w * w * (3 - 2 * w) * (1 - Math.max(0, s) / CRUSH);
@@ -123,7 +147,7 @@ function deform(rec, center, reach, weight, nx, ny, nz, depth) {
     if (w <= 0.001) continue;
     const n1 = noise(rx, ry, rz), n2 = noise(rz * 1.3, rx * 1.3, ry * 1.3), push = depth * w * (1 + 0.28 * n1);
     let dx = car[k] - rx + nx * push, dy = car[k + 1] - ry + ny * push + depth * w * 0.16 * n2, dz = car[k + 2] - rz + nz * push;
-    const len = Math.hypot(dx, dy, dz);
+    const len = len3(dx, dy, dz);
     if (len > MAX_DENT) { const s = MAX_DENT / len; dx *= s; dy *= s; dz *= s; }
     car[k] = rx + dx; car[k + 1] = ry + dy; car[k + 2] = rz + dz;
     _v.set(car[k], car[k + 1], car[k + 2]).applyMatrix4(rec.fromBody); pos.setXYZ(i, _v.x, _v.y, _v.z);
@@ -143,13 +167,12 @@ function finishDents(rec) {
   rec.dented.dirty = false;
   const { geo, car, rest, normals } = rec.dented, pos = geo.attributes.position;
   if (normals) { // normales recalculées là où la tôle a bougé, d'origine ailleurs (les arêtes du modèle sont conservées)
-    geo.computeVertexNormals();
+    vertexNormals(geo);
     const nor = geo.attributes.normal.array;
     for (let i = 0; i < pos.count; i++) {
-      const k = i * 3, t = Math.min(1, Math.hypot(car[k] - rest[k], car[k + 1] - rest[k + 1], car[k + 2] - rest[k + 2]) / 0.03);
+      const k = i * 3, t = Math.min(1, len3(car[k] - rest[k], car[k + 1] - rest[k + 1], car[k + 2] - rest[k + 2]) / 0.03);
       for (let c = 0; c < 3; c++) nor[k + c] = normals[k + c] * (1 - t) + nor[k + c] * t;
     }
-    geo.attributes.normal.needsUpdate = true;
   }
   geo.computeBoundingSphere(); geo.computeBoundingBox();
 }
@@ -273,6 +296,30 @@ class Smoke {
   dispose() { this.points.geometry.dispose(); this.points.material.dispose(); }
 }
 
+// ---------------------------------------------------------------- Préparation du premier choc
+// Les matériaux qui n'apparaissent qu'au premier choc, et les effets cachés jusque-là, sont dessinés à taille nulle pendant les
+// premières images (sous l'écran de chargement) : sinon leurs programmes se liaient pendant le choc (plusieurs centaines de ms à
+// la première visite). Seules les fêlures demandent un programme de plus ; les autres matériaux reprennent ceux de la voiture et du
+// moteur. Réarmé quand le niveau de qualité change (les ombres changent les programmes).
+function makeWarmup(materials) {
+  const group = new THREE.Group(), geo = new THREE.PlaneGeometry(1, 1);
+  group.name = 'damage-warmup'; group.scale.setScalar(0);
+  for (const mat of materials) { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; group.add(m); }
+  return { group, geo, frames: 0 };
+}
+function armWarmup() {
+  if (!S?.alive) return;
+  S.warm.frames = 3; S.ctx.scene.add(S.warm.group);
+}
+// Appelé en fin d'image, avant le rendu : force la visibilité deux images, puis rend à chaque effet la sienne.
+function warmStep(time) {
+  const w = S.warm, on = --w.frames > 0;
+  if (!on) S.ctx.scene.remove(w.group);
+  S.shards.mesh.visible = on || !!S.shards.alive;
+  S.smoke.points.visible = on || S.smoke.until > time;
+  S.bay.visible = on || !!S.parts.hood?.stage;
+}
+
 // ---------------------------------------------------------------- État du module
 let S = null;
 
@@ -298,18 +345,21 @@ function setup(ctx) {
     zones: { front: 0, rear: 0, left: 0, right: 0 }, pullAcc: 0, power: 1, pull: 0,
     cool: 0, coolStrength: 0, landCool: 0, shake: 0, clock: 0, smokeCarry: 0, prevVx: car.vx, prevVz: car.vz,
     debris: [], overlays: [],
-    crackTex, crackMat: new THREE.MeshStandardMaterial({ map: crackTex, transparent: true, depthWrite: false, side: THREE.DoubleSide, roughness: 0.35, emissive: '#ffffff', emissiveMap: crackTex, emissiveIntensity: 0.08, polygonOffset: true, polygonOffsetFactor: -2 }),
-    deadHead: new THREE.MeshStandardMaterial({ color: '#17191b', roughness: 0.75, metalness: 0.5, flatShading: true }),
-    deadTail: new THREE.MeshStandardMaterial({ color: '#1a0304', roughness: 0.7, metalness: 0.3, flatShading: true }),
-    inner: new THREE.MeshStandardMaterial({ color: '#2a0d11', roughness: 0.7, metalness: 0.3, side: THREE.BackSide }), // envers des tôles ouvertes ou tombées
+    crackTex, crackMat: new THREE.MeshStandardMaterial({ map: crackTex, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, roughness: 0.35, emissive: '#ffffff', emissiveMap: crackTex, emissiveIntensity: 0.08, polygonOffset: true, polygonOffsetFactor: -2 }),
+    deadHead: new THREE.MeshStandardMaterial({ color: '#17191b', roughness: 0.75, metalness: 0.5 }),
+    deadTail: new THREE.MeshStandardMaterial({ color: '#1a0304', roughness: 0.7, metalness: 0.3 }),
+    // envers des tôles ouvertes ou tombées : double face (même programme que le moteur), reculé pour que la peinture passe devant
+    inner: new THREE.MeshStandardMaterial({ color: '#2a0d11', roughness: 0.7, metalness: 0.3, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4 }),
     bay: makeEngineBay(), world: makeWorld(ctx),
     shards: new Shards(), smoke: new Smoke(ctx.dust?.uniforms.uScale ?? { value: 600 }),
     // projecteurs des phares créés par main.js : [gauche, droit]
     spots: scene.children.filter((o) => o.isSpotLight && o.color.getHex() === 0xfff0d0).slice(0, 2),
     ui: makeUi(), alive: true,
   };
+  S.warm = makeWarmup([S.crackMat, S.deadHead, S.deadTail, S.inner]);
   scene.add(S.shards.mesh, S.smoke.points);
   (parts.hood?.parent ?? car.model).add(S.bay);
+  armWarmup();
   car.power = 1; car.pull = 0;
 }
 
@@ -684,13 +734,15 @@ function update(dt, ctx) {
       camera.rotateZ(Math.sin(t * 53) * k * 0.07);
     }
   }
+
+  if (S.warm.frames > 0) warmStep(time); // en dernier : passe outre les visibilités réglées plus haut
 }
 
 export default {
   name: 'damage',
   init(ctx) {
     setup(ctx);
-    ctx.on('impact', onImpact); ctx.on('landing', onLanding); ctx.on('reset', repair);
+    ctx.on('impact', onImpact); ctx.on('landing', onLanding); ctx.on('reset', repair); ctx.on('tier', armWarmup);
     window.__damage = () => this.state(); // lecture seule, pour les essais
   },
   update,
@@ -700,6 +752,7 @@ export default {
     S.ctx.scene.remove(S.shards.mesh, S.smoke.points); S.shards.dispose(); S.smoke.dispose();
     S.crackTex.dispose(); S.crackMat.dispose(); S.deadHead.dispose(); S.deadTail.dispose(); S.inner.dispose(); disposeEngineBay(S.bay);
     S.ui.el.remove(); S.ui.style.remove();
+    S.ctx.scene.remove(S.warm.group); S.warm.geo.dispose();
     S = null; delete window.__damage;
   },
   state() {

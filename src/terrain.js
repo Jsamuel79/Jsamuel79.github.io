@@ -80,7 +80,104 @@ function relief(x, z, legacy) {
   if (r > R_OPEN) { if (legacy) { const w = smooth(R_OPEN, R_WALL, r); h += w * w * (26 + 30 * fbm(x * 0.017 + 50, z * 0.017 + 20, 3)); } else h += rim(x, z, r); }
   return h;
 }
-export function height(x, z) { return relief(x, z, false); }
+export function height(x, z) { return relief(x, z, false) + jumpHeight(x, z); }
+
+// ---------------------------------------------------------------- Chemins de terre et bosses de saut
+// Chemins du départ au pied du ponton et vers le désert : points de passage, lissés une fois (Catmull-Rom).
+export const PATHS = {
+  lake: smoothPath([[0, 0], [-16.3, 6.2], [-26, 8.8], [-55, 12.2], [-62, 11], [-78.7, 9.8], [-86, 9], [-102.3, 10.5]]),
+  desert: smoothPath([[0, 0], [14, -10.2], [30, -22], [43, -31], [55, -37.5], [66, -43]]),
+};
+// Tremplins de terre. (x, z) = la crête ; yaw = sens du saut (même convention que la voiture) ; h = hauteur de la butte (m).
+// Montée douce sur JUMP.up, face arrière sur JUMP.down, plat de 2 x JUMP.flat de large puis flancs jusqu'à JUMP.side.
+export const JUMP = { up: 9, down: 7, flat: 2, side: 5, lip: 1.2 };
+export const JUMPS = [
+  { x: -29, z: 19.5, yaw: -1.72, h: 0.95 }, // au nord du chemin du lac
+  { x: 10, z: 24.5, yaw: 0.9, h: 1.15 },    // prairie, entre le départ et l'est
+  { x: -78, z: 23, yaw: -1.37, h: 1 },      // près du ponton
+].map((j) => ({ ...j, fx: Math.sin(j.yaw), fz: Math.cos(j.yaw) }));
+
+function smoothPath(p, n = 4) {
+  const out = [];
+  for (let i = 0; i < p.length - 1; i++) {
+    const a = p[Math.max(0, i - 1)], b = p[i], c = p[i + 1], d = p[Math.min(p.length - 1, i + 2)];
+    for (let k = 0; k < n; k++) {
+      const t = k / n;
+      out.push([0, 1].map((j) => 0.5 * (2 * b[j] + (c[j] - a[j]) * t + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * t * t + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * t * t * t)));
+    }
+  }
+  out.push(p[p.length - 1]);
+  return out;
+}
+// rectangle englobant des chemins : la plupart des points du monde sont écartés sans calcul
+const BOX = Object.values(PATHS).flat().reduce((b, [x, z]) => [Math.min(b[0], x - 12), Math.max(b[1], x + 12), Math.min(b[2], z - 12), Math.max(b[3], z + 12)], [1e9, -1e9, 1e9, -1e9]);
+// Distance (m) à l'axe du chemin le plus proche (99 à plus de 12 m de leur rectangle englobant).
+export function pathDistance(x, z) {
+  if (x < BOX[0] || x > BOX[1] || z < BOX[2] || z > BOX[3]) return 99;
+  let best = 99 * 99;
+  for (const key in PATHS) {
+    const p = PATHS[key];
+    for (let i = 1; i < p.length; i++) {
+      const ax = p[i - 1][0], az = p[i - 1][1], dx = p[i][0] - ax, dz = p[i][1] - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      const ex = x - ax - dx * t, ez = z - az - dz * t, d2 = ex * ex + ez * ez;
+      if (d2 < best) best = d2;
+    }
+  }
+  return Math.sqrt(best);
+}
+// Hauteur ajoutée par les tremplins (0 ailleurs). La butte est petite devant la maille du sol (environ 2 m) : on la lit aux
+// sommets du maillage et on l'interpole comme les triangles dessinés, pour que les roues suivent exactement le sol visible.
+let cell = (2 * HALF) / 220;
+export function setTerrainGrid(segs) { cell = (2 * HALF) / segs; } // appelé par world.js avec la finesse du maillage
+export function jumpHeight(x, z) {
+  let near = false;
+  for (let i = 0; i < JUMPS.length; i++) { const dx = x - JUMPS[i].x, dz = z - JUMPS[i].z; if (dx * dx + dz * dz < 200) near = true; }
+  if (!near) return 0;
+  const gx = (x + HALF) / cell, gz = (z + HALF) / cell, ix = Math.floor(gx), iz = Math.floor(gz), u = gx - ix, v = gz - iz;
+  const x0 = ix * cell - HALF, z0 = iz * cell - HALF;
+  const b = jumpShape(x0 + cell, z0), c = jumpShape(x0, z0 + cell);
+  if (u + v <= 1) { const a = jumpShape(x0, z0); return a + (b - a) * u + (c - a) * v; }
+  const d = jumpShape(x0 + cell, z0 + cell);
+  return d + (c - d) * (1 - u) + (b - d) * (1 - v);
+}
+// Forme continue des buttes.
+export function jumpShape(x, z) {
+  let h = 0;
+  for (let i = 0; i < JUMPS.length; i++) {
+    const j = JUMPS[i], dx = x - j.x, dz = z - j.z;
+    if (dx * dx + dz * dz > 110) continue; // au-delà de la butte (coin le plus éloigné : racine(81 + 25))
+    const s = dx * j.fx + dz * j.fz, t = Math.abs(dx * j.fz - dz * j.fx);
+    if (s <= -JUMP.up || s >= JUMP.down || t >= JUMP.side) continue;
+    // deux cubiques raccordées : la pente à la crête (lip) est la même des deux côtés, la voiture décolle sans arête vive
+    let p;
+    if (s < 0) { const u = 1 + s / JUMP.up; p = u * u * (3 - 2 * u) + JUMP.lip * u * u * (u - 1); }
+    else { const u = s / JUMP.down, m = (JUMP.lip * JUMP.down) / JUMP.up; p = 1 - u * u * (3 - 2 * u) + m * u * (1 - u) * (1 - u); }
+    h += j.h * p * (1 - smooth(JUMP.flat, JUMP.side, t));
+  }
+  return h;
+}
+// Terre battue (0..1) : chemins aux bords irréguliers, et le dessus des tremplins.
+export function trail(x, z) {
+  let w = 0;
+  const d = pathDistance(x, z);
+  if (d < 5) w = 1 - smooth(1.4, 3.4, d + (vnoise(x * 0.35, z * 0.35) - 0.5) * 1.6);
+  for (let i = 0; i < JUMPS.length; i++) {
+    const j = JUMPS[i], dx = x - j.x, dz = z - j.z;
+    if (dx * dx + dz * dz > 196) continue;
+    const s = dx * j.fx + dz * j.fz, t = Math.abs(dx * j.fz - dz * j.fx);
+    w = Math.max(w, (1 - smooth(1.8, 4, t)) * smooth(-JUMP.up - 4, -JUMP.up + 1, s) * (1 - smooth(JUMP.down - 1, JUMP.down + 2, s)));
+  }
+  return w;
+}
+// Vrai là où aucun arbre ne doit pousser : sur les chemins, sur les tremplins et juste après (réception).
+export function cleared(x, z) {
+  if (pathDistance(x, z) < 4.2) return true; // les branches basses débordent d'environ 2 m
+  return JUMPS.some((j) => {
+    const s = (x - j.x) * j.fx + (z - j.z) * j.fz, t = Math.abs((x - j.x) * j.fz - (z - j.z) * j.fx);
+    return s > -18 && s < 24 && t < 4.5;
+  });
+}
 // Relief de la version précédente (anneau simple). Sert seulement à world.js pour garder le même tirage des arbres de la plaine.
 export function heightV6(x, z) { return relief(x, z, true); }
 

@@ -92,19 +92,28 @@ function updateCarEnv(day) {
 }
 
 // ---------------------------------------------------------------- Monde (généré par étapes, avec barre de chargement)
-let heightTex, terrain, forest, rocks, grass, car, dust, flies, input, mountains, groundTex;
-const bar = $('bar');
+let heightTex, terrain, forest, rocks, grass, car, dust, flies, input, mountains, groundTex, features;
+const bar = $('bar'), wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function load() {
   const step = async (p, fn) => { fn(); bar.style.transform = `scaleX(${p})`; await nextFrame(); };
+  // textures et voiture demandées tout de suite : elles arrivent pendant la génération du monde (réseau lent)
+  const textures = loadGroundTextures(ASSETS, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+  const getCar = () => loadCarModel(ASSETS + 'car/car.glb');
+  const carFile = getCar().catch(() => wait(1500).then(getCar)); // une seconde chance : sans voiture, pas de jeu
+  carFile.catch(() => {}); // l'échec est traité à l'attente, plus bas
   await step(0.15, () => { heightTex = makeHeightTexture(); });
-  groundTex = await loadGroundTextures(ASSETS, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+  groundTex = await textures;
   await step(0.4, () => { terrain = makeTerrain(tierIndex === 2 ? 160 : 220, groundTex); scene.add(terrain); mountains = makeMountains(); scene.add(mountains); });
-  await step(0.55, () => { forest = new Forest({ renderer, count: TIERS[0].trees, hillCount: TIERS[0].hill, hillSteps: [TIERS[2].hill, TIERS[1].hill, TIERS[0].hill], nearMax: TIERS[0].near, a2c: renderer.getContextAttributes().antialias, anisotropy: Math.min(4, renderer.capabilities.getMaxAnisotropy()) }); scene.add(forest.group); rocks = makeRocks(90, (p) => gltfLoader.loadAsync(ASSETS + p)); scene.add(rocks); });
+  await step(0.55, () => { forest = new Forest({ renderer, count: TIERS[0].trees, hillCount: TIERS[0].hill, hillSteps: [TIERS[2].hill, TIERS[1].hill, TIERS[0].hill], nearMax: TIERS[0].near, a2c: renderer.getContextAttributes().antialias, anisotropy: Math.min(4, renderer.capabilities.getMaxAnisotropy()) }); scene.add(forest.group); rocks = makeRocks(90, (p) => carFile.catch(() => {}).then(() => gltfLoader.loadAsync(ASSETS + p))); scene.add(rocks); }); // après la voiture, qui bloque le jeu
   await step(0.7, () => { grass = makeGrass(TIERS[0].grass, heightTex, groundTex); scene.add(grass); });
-  const carModel = await loadCarModel(ASSETS + 'car/car.glb');
+  const carModel = await carFile;
   await step(0.85, () => { car = new Car(carModel); scene.add(car.model); for (const m of Object.values(carModel.userData.mats)) m.userData.env0 = m.envMapIntensity; dust = new Dust(TIERS[0].dust); scene.add(dust.points); flies = new Fireflies(TIERS[0].flies, heightTex); scene.add(flies.points); });
   await step(0.9, () => { input = new Input(); });
-  makeCtx(); await initFeatures(ctx);
+  makeCtx();
+  // Le décor des modules a jusqu'à 8 s après l'ouverture de la page (3 s au plus, 0,3 s au moins) ; passé ce délai, le jeu
+  // démarre et le reste arrive en route.
+  features = initFeatures(ctx, () => running);
+  await Promise.race([features, wait(Math.min(3000, Math.max(300, 8000 - performance.now())))]);
   await step(0.95, () => { setupHud(); applyTier(); sky.update(new THREE.Vector3(0.5, 0.8, 0.2).normalize(), 0); updateEnv(); renderer.compile(scene, camera); });
 }
 
@@ -368,9 +377,10 @@ load().then(() => {
   if (params.has('hour')) hour = +params.get('hour');
   if (params.has('freeze')) rateIndex = 2;
   start();
-  if (tierIndex < 2 && !no.includes('hdr')) loadDayEnv().catch((e) => console.warn('day sky', e));
+  // le ciel HDR (1 Mo, pour les reflets) passe après les modèles, qui comptent plus
+  if (tierIndex < 2 && !no.includes('hdr')) features.then(loadDayEnv).catch((e) => console.warn('day sky', e));
   requestAnimationFrame(() => requestAnimationFrame(() => { $('load').classList.add('done'); setTimeout(() => ($('load').hidden = true), 700); }));
-}).catch((e) => { console.error(e); $('load').hidden = true; $('fail').hidden = false; });
+}).catch((e) => { console.error(e); $('load').hidden = true; $('fail').querySelector('p').textContent = 'The page could not load. Check your connection and reload.'; $('fail').hidden = false; });
 
 // Accès pour les mesures et captures (lecture / réglage ; sans effet sur la page).
 window.__world = {

@@ -3,6 +3,8 @@
 // Un module est un objet : { name, init(ctx), update(dt, ctx), dispose(ctx) }  (update et dispose facultatifs ; init peut être async).
 // Pour en ajouter un : créer src/features/<nom>.js qui exporte l'objet par défaut, puis l'ajouter à MODULES ci-dessous.
 // Un module qui échoue à l'initialisation est écarté (message en console) sans bloquer le jeu.
+// main.js n'attend les modules qu'un court délai : sur réseau lent, le jeu démarre et chaque module arrive en route (ses objets
+// restent cachés le temps de compiler leurs programmes). Un init ne doit donc pas supposer que la voiture est encore au départ.
 //
 // ctx (le même objet à chaque appel, rempli par main.js) :
 //   THREE, scene, camera, renderer          three.js
@@ -30,14 +32,32 @@ import lake from './lake.js';
 import desert from './desert.js';
 import animals from './animals.js';
 import props from './props.js';
+import guide from './guide.js';
 
-const MODULES = [water, damage, lake, desert, animals, props];
+// Les objets à bousculer viennent avant le lac et le désert : ils sont près du départ (et avant les animaux, qui les contournent).
+const MODULES = [water, damage, props, lake, desert, animals, guide];
 const active = [];
 
-export async function initFeatures(ctx) {
+// Module arrivé après le démarrage : ses objets ne s'affichent qu'une fois compilés, et jamais avant sa première mise à jour.
+// Un matériau à la fois : tout compiler d'un coup figeait l'image une demi-seconde à la première visite.
+async function reveal(ctx, added) {
+  const shown = added.filter((o) => o.visible), first = new Map();
+  for (const o of shown) o.visible = false;
+  for (const o of added) o.traverse((m) => { if (m.material && !first.has(m.material)) first.set(m.material, m); });
+  try { for (const m of first.values()) await ctx.renderer.compileAsync(m, ctx.camera, ctx.scene); } catch (e) { console.warn('compile', e); }
+  for (const o of shown) o.visible = true;
+}
+
+// started() : vrai une fois la boucle de jeu lancée.
+export async function initFeatures(ctx, started = () => false) {
   for (const m of MODULES) {
     if (ctx.params.get('no')?.split(',').includes(m.name)) continue;
-    try { await m.init(ctx); active.push(m); } catch (e) { console.error('module', m.name, e); }
+    try {
+      const before = new Set(ctx.scene?.children);
+      await m.init(ctx);
+      if (started()) await reveal(ctx, ctx.scene.children.filter((o) => !before.has(o)));
+      active.push(m);
+    } catch (e) { console.error('module', m.name, e); }
   }
 }
 export function updateFeatures(dt, ctx) { for (const m of active) if (m.update) m.update(dt, ctx); }

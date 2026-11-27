@@ -5,24 +5,31 @@ import { GLSL_HEIGHT } from './world.js';
 const DUST_VERT = /* glsl */ `
 attribute vec3 aP; attribute vec3 aV; attribute vec3 aT;
 uniform float uTime, uScale;
-varying float vA;
+varying float vA, vSeed;
 void main() {
   float t = uTime - aT.x, life = aT.y;
-  if (t < 0.0 || t > life) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; vA = 0.0; return; }
+  if (t < 0.0 || t > life) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; vA = 0.0; vSeed = 0.0; return; }
   float k = 2.0;
-  vec3 pos = aP + aV * (1.0 - exp(-k * t)) / k + vec3(0.0, 0.3 * t, 0.0);
-  float u = t / life;
-  vA = (1.0 - u) * (1.0 - u) * min(1.0, t * 14.0) * 0.5;
+  float u = t / life, size = aT.z * (1.0 + u * 3.2);
+  // le nuage monte avec sa taille : sinon sa moitié basse passe sous le sol, qui la coupe en ligne droite
+  vec3 pos = aP + aV * (1.0 - exp(-k * t)) / k + vec3(0.0, 0.3 * t + size * 0.28, 0.0);
+  vA = (1.0 - u) * (1.0 - u) * min(1.0, t * 14.0) * 0.55;
+  vSeed = fract(aT.x * 7.31 + aP.x * 3.7);
   vec4 mv = viewMatrix * vec4(pos, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = aT.z * (1.0 + u * 3.2) * uScale / max(-mv.z, 0.5);
+  gl_PointSize = size * uScale / max(-mv.z, 0.5);
 }`;
 const DUST_FRAG = /* glsl */ `
 precision highp float;
-uniform vec3 uCol; varying float vA;
+uniform vec3 uCol; varying float vA, vSeed;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + 1.0), f.x), f.y); }
 void main() {
   float d = length(gl_PointCoord - 0.5) * 2.0;
-  float a = smoothstep(1.0, 0.15, d) * vA;
+  if (d > 1.0) discard;
+  // contour irrégulier propre à chaque nuage, et bas fondu pour ne pas dessiner d'arête au contact du sol
+  float n = noise(gl_PointCoord * 4.0 + vSeed * 31.0);
+  float a = smoothstep(1.0, 0.1, d + (n - 0.5) * 0.8) * smoothstep(1.0, 0.55, gl_PointCoord.y) * vA;
   if (a < 0.004) discard;
   gl_FragColor = vec4(uCol, a);
   #include <tonemapping_fragment>

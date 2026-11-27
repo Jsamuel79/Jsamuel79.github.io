@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { HALF, R_OPEN, R_WALL, height, heightV6, fbm, vnoise, gradient, biome } from './terrain.js';
+import { HALF, R_OPEN, R_WALL, height, heightV6, fbm, vnoise, gradient, biome, trail, pathDistance, cleared, setTerrainGrid } from './terrain.js';
 import { colliders } from './collide.js';
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -8,8 +8,9 @@ function rng(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 166452
 
 // --- Texture de hauteur (R = hauteur, G = densité d'herbe), lue par l'herbe et les lucioles dans les shaders.
 export const HT_N = 512;
-// Plaques de terre nue (0..1) : le sol y montre la texture de chemin, l'herbe n'y pousse pas.
-export const dirtPatch = (x, z) => smooth(0.6, 0.74, fbm(x * 0.055 + 13, z * 0.055 + 41, 3));
+// Plaques de terre nue (0..1), chemins et tremplins compris : le sol y montre la texture de chemin, l'herbe n'y pousse pas.
+// (pas de plaque au hasard le long des chemins : bordé d'herbe, un chemin se lit de loin)
+export const dirtPatch = (x, z) => Math.max(trail(x, z), smooth(0.6, 0.74, fbm(x * 0.055 + 13, z * 0.055 + 41, 3)) * smooth(4, 10, pathDistance(x, z)));
 export function makeHeightTexture() {
   const data = new Float32Array(HT_N * HT_N * 2);
   const g = { x: 0, z: 0 }, bio = {};
@@ -39,10 +40,17 @@ vec2 hsample(vec2 xz) {
 }`;
 
 // --- Textures de sol (Poly Haven, CC0, préparées par outils/preparer-assets.mjs). Pour en changer : remplacer les fichiers.
-export async function loadGroundTextures(base, anisotropy = 8) {
-  const L = new THREE.TextureLoader();
-  const one = async (f) => { const t = await L.loadAsync(base + f); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = anisotropy; return t; };
-  const [grass, dirt, rock] = await Promise.all([one('textures/aerial_grass_rock.webp'), one('textures/rocky_trail.webp'), one('textures/rock_face.webp')]);
+// Image absente ou trop lente (patience, en ms) : le sol prend une couleur unie, remplacée si l'image finit par arriver.
+export async function loadGroundTextures(base, anisotropy = 8, patience = 10000) {
+  const L = new THREE.ImageLoader();
+  const one = (f, color) => new Promise((done) => {
+    const flat = document.createElement('canvas'); flat.width = flat.height = 4;
+    const c = flat.getContext('2d'); c.fillStyle = color; c.fillRect(0, 0, 4, 4);
+    const t = new THREE.Texture(flat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = anisotropy; t.needsUpdate = true;
+    const timer = setTimeout(() => done(t), patience), settle = () => { clearTimeout(timer); done(t); };
+    L.load(base + f, (img) => { t.dispose(); t.image = img; t.needsUpdate = true; settle(); }, undefined, (e) => { console.warn('ground texture', f, e); settle(); }); // dispose : la taille change
+  });
+  const [grass, dirt, rock] = await Promise.all([one('textures/aerial_grass_rock.webp', '#6f7443'), one('textures/rocky_trail.webp', '#86735a'), one('textures/rock_face.webp', '#7c766d')]);
   return { grass, dirt, rock };
 }
 
@@ -52,7 +60,7 @@ export async function loadGroundTextures(base, anisotropy = 8) {
 const lerp = (a, b, t) => a + (b - a) * t;
 const _g = { x: 0, z: 0 }, _bio = {}, _c = new THREE.Color();
 const DRY = new THREE.Color(1.12, 1.05, 0.8), LUSH = new THREE.Color(0.8, 0.98, 0.78), FAR = new THREE.Color(0.62, 0.78, 0.6), MUD = new THREE.Color(0.45, 0.4, 0.34);
-const WOOD = new THREE.Color(0.5, 0.6, 0.44), ALP = new THREE.Color(0.95, 0.9, 0.7);
+const WOOD = new THREE.Color(0.5, 0.6, 0.44), ALP = new THREE.Color(0.95, 0.9, 0.7), TRACK = new THREE.Color(0.8, 0.6, 0.42); // terre battue
 // Couleur et mélange d'un sommet. col : teinte (multiplie les textures) ; mix : x terre/éboulis, y sable, z roche, w versant boisé.
 function groundVertex(x, z, h, col, mix, k, nor) {
   gradient(x, z, _g); const slope = Math.hypot(_g.x, _g.z), r = Math.hypot(x, z); biome(x, z, _bio);
@@ -64,6 +72,7 @@ function groundVertex(x, z, h, col, mix, k, nor) {
   _c.lerp(FAR, smooth(R_OPEN + 10, R_OPEN + 70, r) * 0.8 * (1 - hillW));
   _c.lerp(WOOD, hillW * (0.75 + 0.25 * smooth(0.3, 0.7, fbm(x * 0.012 + 3, z * 0.012 + 44, 2)))).lerp(ALP, alp * 0.8);
   const wet = smooth(0.25, 0.6, _bio.lake); _c.lerp(MUD, wet * 0.8);
+  _c.lerp(TRACK, trail(x, z) * 0.75 * (1 - _bio.desert)); // chemins plus bruns que les plaques de terre
   _c.multiplyScalar(0.92 + 0.16 * vnoise(x * 0.4, z * 0.4));
   col[k * 3] = _c.r; col[k * 3 + 1] = _c.g; col[k * 3 + 2] = _c.b;
   const sand = smooth(0.15, 0.7, _bio.desert), n2 = fbm(x * 0.045 + 3, z * 0.045 + 8, 2);
@@ -117,6 +126,7 @@ function groundMaterial(tex) {
   return mat;
 }
 export function makeTerrain(segs, tex) {
+  setTerrainGrid(segs);
   const geo = new THREE.PlaneGeometry(2 * HALF, 2 * HALF, segs, segs);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position, n = pos.count, col = new Float32Array(n * 3), mix = new Float32Array(n * 4);
@@ -400,6 +410,7 @@ export class Forest {
       const sc = 0.55 + r() * 0.6, k = 0.72 + (sc - 0.55) * 1.2, ry = r() * 6.28, s1 = r(), s2 = r(), s3 = r(), c1 = r(), c2 = r(), c3 = r();
       if (d > R_OPEN) { gradient(x, z, g); if (Math.hypot(g.x, g.z) > 0.8) continue; }
       if (bio.desert > 0.02) continue; // pas d'épicéa au bord des dunes
+      if (cleared(x, z)) continue; // chemins, tremplins et leur réception restent dégagés
       q.setFromAxisAngle(up, ry); s.set(k * (0.88 + s1 * 0.24), k * (0.9 + s2 * 0.3), k * (0.88 + s3 * 0.24)); p.set(x, height(x, z) - 0.1, z);
       m.compose(p, q, s); this.trees.setMatrixAt(placed, m); colliders.add(x, z, 0.3 * k + 0.12, 'tree', placed); // tronc (0,24 m x échelle) + marge : plus de mur invisible sous les branches
       c.setRGB(0.84 + c1 * 0.3, 0.86 + c2 * 0.26, 0.8 + c3 * 0.3); this.trees.setColorAt(placed, c);
@@ -465,9 +476,15 @@ export function makeRocks(count, loadGLTF) {
     place.push({ x, z, sc, ry: r() * 6.28, tx: (r() - 0.5) * 0.3, tz: (r() - 0.5) * 0.3, sy: 0.8 + r() * 0.45 });
     colliders.add(x, z, sc * 0.95, 'rock', i);
   }
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), e = new THREE.Euler();
+  // En attendant rocks.glb (ou s'il manque) : des blocs à facettes, pour qu'aucun rocher ne soit un mur invisible.
+  const stand = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ color: '#77736a', flatShading: true }), count);
+  place.forEach((pl, i) => { e.set(pl.tx, pl.ry, pl.tz); q.setFromEuler(e); s.set(pl.sc * 0.95, pl.sc * 0.65 * pl.sy, pl.sc * 0.95); p.set(pl.x, height(pl.x, pl.z), pl.z); stand.setMatrixAt(i, m.compose(p, q, s)); });
+  stand.castShadow = true; stand.receiveShadow = true; stand.computeBoundingSphere(); group.add(stand);
   loadGLTF('decor/rocks.glb').then((gltf) => {
     const src = []; gltf.scene.traverse((o) => { if (o.isMesh) src.push(o); });
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), e = new THREE.Euler();
+    if (!src.length) return;
+    group.remove(stand); stand.geometry.dispose(); stand.material.dispose(); stand.dispose();
     src.forEach((mesh0, v) => {
       const mine = place.filter((_, i) => i % src.length === v);
       mesh0.geometry.computeBoundingBox(); const bb = mesh0.geometry.boundingBox, k = 2.1 / Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z);
