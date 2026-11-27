@@ -1,6 +1,6 @@
 # Modèles 3D (src/assets/models/)
 
-29 fichiers, 3,4 Mo au total. Tous CC0 : voir `../PROVENANCE-3d.md`.
+28 fichiers (27 GLB et une texture), 3,9 Mo au total. Tous CC0 : voir `../PROVENANCE-3d.md`.
 
 ## Chargement
 
@@ -33,8 +33,9 @@ const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
 | Fichier | X × Y × Z (m) | Triangles | Ko | Animations | Extensions | Notes |
 |---|---|---|---|---|---|---|
-| `vache.glb` | 0,68 × 1,47 × 2,75 | 796 | 220 | Idle (6,29 s), Jump (1,75 s), Run (1,46 s), Walk (3,38 s), WalkSlow (2,13 s) | meshopt_compression, mesh_quantization | Style facettes, le moins « jouet » disponible. |
-| `cheval.glb` | 0,78 × 1,80 × 3,00 | 690 | 204 | Idle (6,29 s), Jump (1,54 s), Run (0,88 s), Walk (2,71 s), WalkSlow (2,04 s) | meshopt_compression, mesh_quantization | Style facettes. |
+| `vache.glb` | 0,71 × 1,61 × 2,72 | 8040 (loin : 2112) | 410 | Idle (6,29 s), Jump (1,75 s), Run (1,46 s), Walk (3,38 s), WalkSlow (2,13 s) | meshopt_compression, texture_webp, mesh_quantization | Peau lisse à robe peinte (pie noire), cornes, pis, toupillon. Nœuds `robe` (près) et `robe_loin` sur le même squelette. |
+| `vache-rousse.webp` | texture 1024 px | - | 88 | - | - | Seconde robe (pie rouge) à appliquer sur le matériau de `vache.glb` (`flipY = false`, sRGB). |
+| `cheval.glb` | 0,62 × 2,17 × 2,74 | 8480 (loin : 2117) | 394 | Idle (6,29 s), Jump (1,54 s), Run (0,88 s), Walk (2,71 s), WalkSlow (2,04 s) | meshopt_compression, texture_webp, mesh_quantization | Peau lisse à robe baie, crinière, toupet et queue en mèches. Mêmes nœuds `robe` / `robe_loin`. |
 | `cerf.glb` | 1,00 × 1,35 × 1,05 | 760 | 43 | Idle (1,00 s), Walk (0,50 s), Run (0,25 s), Eat (0,50 s) | meshopt_compression, texture_webp, mesh_quantization | Style cubique « jouet » (provisoire). |
 | `renard.glb` | 0,47 × 0,62 × 0,85 | 568 | 41 | Idle (1,00 s), Walk (0,50 s), Run (0,25 s), Eat (0,50 s) | meshopt_compression, texture_webp, mesh_quantization | Style cubique « jouet » (provisoire). |
 | `lapin.glb` | 0,27 × 0,42 × 0,28 | 575 | 38 | Idle (1,00 s), Walk (0,50 s), Run (0,25 s), Eat (0,50 s) | meshopt_compression, texture_webp, mesh_quantization | Style cubique « jouet » (provisoire). |
@@ -62,14 +63,27 @@ const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 | `caisse-2.glb` | 0,82 × 0,35 × 0,41 | 2500 | 128 | - | meshopt_compression, texture_webp | Caisse en bois basse (large selon X). |
 | `tonneau-bois.glb` | 0,74 × 0,87 × 0,76 | 10820 | 256 | - | meshopt_compression, texture_webp | Tonneau de vin (non simplifié : la simplification le trouait). |
 | `tonneau-metal.glb` | 0,63 × 0,93 × 0,64 | 1473 | 103 | - | meshopt_compression, texture_webp | Fût métallique bleu. |
-| `cone.glb` | 0,58 × 0,72 × 0,58 | 172 | 8 | - | meshopt_compression, texture_webp | Cône de chantier. |
 | `barriere-beton.glb` | 1,56 × 1,11 × 0,44 | 3000 | 161 | - | meshopt_compression, texture_webp | Séparateur en béton. |
+
+Cônes de chantier et bottes de paille : faits en code (`features/props-shapes.js`, `features/props-looks.js`), sans fichier.
+
+## Refaire la vache et le cheval
+
+Dimensions des deux modèles : pose de repos. Les originaux (`models-source/q-farm/x/FBX/`) ne sont pas modifiés ; Blender 5.3, puis Node :
+
+```sh
+blender -b -t 2 --factory-startup --python outils/faune-blender.py -- --espece vache  --fbx models-source/q-farm/x/FBX/Cow.fbx   --sortie <brut> [--apercu]
+blender -b -t 2 --factory-startup --python outils/faune-blender.py -- --espece cheval --fbx models-source/q-farm/x/FBX/Horse.fbx --sortie <brut>
+node outils/faune.mjs <brut>
+```
+
+`outils/modeles-prep.mjs` contient encore les anciennes recettes `vache`, `cheval` et `cone` : le lancer sans préciser de nom écraserait les nouveaux modèles.
 
 ## Pas disponible en CC0 chez les trois sources autorisées (à modéliser)
 
 - **Canard** et **cygne** : rien chez Quaternius, Kenney ni Poly Haven parmi les packs consultés (Poly Haven n'a qu'un canard en plastique, Kenney Cube Pets n'a ni canard ni cygne).
 - **Canne à pêche** : rien trouvé chez Kenney ni Poly Haven ; le « Survival Pack » de Quaternius n'a pas pu être consulté (voir ci-dessous).
-- **Botte de paille** : rien trouvé dans les packs consultés.
+- **Botte de paille** : rien trouvé dans les packs consultés (faite en code).
 - **Roseaux** et **rames** : remplacés par une herbe haute et une pagaie.
 - **Ossements** : non pris (facultatifs).
 

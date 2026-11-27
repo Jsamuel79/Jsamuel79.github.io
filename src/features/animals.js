@@ -1,8 +1,9 @@
-// Animaux des prairies : vaches et chevaux (modèles CC0 animés), cerfs, renards et lapins (modélisés en code), oiseaux.
+// Animaux des prairies : vaches et chevaux (squelettes CC0 animés, peau lisse de outils/faune-blender.py), cerfs, renards et lapins (modélisés en code), oiseaux.
 // Ils broutent, marchent, s'arrêtent et s'écartent de la voiture, qui ne les atteint jamais (voir animals-brain.js).
 import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { createAnimal, stepAnimal, keepClear } from './animals-brain.js';
+import { COATS, coatIndex, sizeFor, useFar } from './animals-coats.js';
 import { CODE_SPECIES, makeCodeGeometry, makeCodeMaterial, makeCodeAnimal } from './animals-models.js';
 import { makeBirds } from './animals-birds.js';
 import { rng } from './desert-layout.js';
@@ -13,7 +14,11 @@ const HERDS = [
   ['cow', -24, 74, 3], ['deer', 40, 48, 3], ['fox', 62, 22, 1], ['rabbit', -30, 8, 3], ['horse', -62, -88, 2],
 ];
 const FLOCKS = [{ x: 25, z: -20, height: 30, radius: 26, speed: 7, count: 7 }, { x: -60, z: 60, height: 36, radius: 34, speed: 8, count: 6 }];
-const GLB = { cow: { file: 'vache', walkAt: 1.0, runAt: 5.5, neck: -1.2, head: -0.15 }, horse: { file: 'cheval', walkAt: 1.5, runAt: 9, neck: -1.2, head: -0.2 } };
+// graze : rotations (rad, autour de X) des os à ajouter pour que le mufle atteigne l'herbe
+const GLB = {
+  cow: { file: 'vache', walkAt: 1.0, runAt: 5.5, graze: { Shoulders: -0.35, Neck: -1.2, Head: 0.8 } },
+  horse: { file: 'cheval', walkAt: 1.5, runAt: 9, graze: { Shoulders: -0.75, Neck: -1.05, Head: 0.9 } },
+};
 const VOICE = { cow: 0.82, horse: 1.0, deer: 1.25, fox: 1.5, rabbit: 0 };
 
 // blocked(x, z, r) : obstacles mobiles des autres modules (objets à bousculer)
@@ -33,17 +38,48 @@ export function makeWorld(terrain, colliders, blocked = () => false) {
   };
 }
 
-function glbActor(kind, gltf) {
+// Une matière par robe, partagée entre les animaux. La première est celle du GLB.
+async function makeCoats(ctx, kind, gltf) {
+  let base = null;
+  gltf.scene.traverse((o) => { if (o.isMesh) base ??= o.material; });
+  base.shadowSide = THREE.BackSide; // peau double face (crin) : seules les faces arrière portent l'ombre, sans moirage
+  return Promise.all(COATS[kind].map(async (coat, i) => {
+    if (i === 0) return base;
+    const material = base.clone();
+    if (coat.tint) material.color.setRGB(...coat.tint);
+    if (coat.map) {
+      try {
+        const map = await new THREE.TextureLoader().loadAsync(ctx.asset(coat.map));
+        map.flipY = false; map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = base.map.anisotropy;
+        map.wrapS = base.map.wrapS; map.wrapT = base.map.wrapT;
+        material.map = map;
+      } catch (e) { console.warn('animal coat', coat.map, e); }
+    }
+    return material;
+  }));
+}
+
+function glbActor(kind, gltf, material, size) {
   const def = GLB[kind], scene = clone(gltf.scene), root = new THREE.Group();
-  root.add(scene);
+  root.add(scene); root.scale.setScalar(size);
   const meshes = [];
-  scene.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; o.receiveShadow = true; meshes.push(o); } });
+  scene.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; o.receiveShadow = true; o.material = material; meshes.push(o); } });
+  // deux niveaux de détail sur le même squelette : « robe » de près, « robe_loin » au-delà
+  const near = scene.getObjectByName('robe'), far = scene.getObjectByName('robe_loin');
+  let isFar = false;
+  if (far) far.visible = false;
+  function detail(distance) {
+    if (!near || !far) return;
+    isFar = useFar(distance, isFar);
+    near.visible = !isFar; far.visible = isFar;
+  }
   const mixer = new THREE.AnimationMixer(scene);
   const action = (name) => { const a = mixer.clipAction(THREE.AnimationClip.findByName(gltf.animations, name) ?? gltf.animations[0]); a.play(); a.time = Math.random() * a.getClip().duration; return a; };
   const idle = action('Idle'), walk = action('Walk'), run = action('Run');
   // le broutage s'ajoute par-dessus l'animation : on garde la pose du squelette pour ne pas cumuler d'une image à l'autre
-  const neck = scene.getObjectByName('Neck'), head = scene.getObjectByName('Head');
-  const keep = [neck, head].map((b) => b?.quaternion.clone()), turn = new THREE.Quaternion(), X = new THREE.Vector3(1, 0, 0);
+  const bones = Object.entries(def.graze).map(([name, angle]) => ({ bone: scene.getObjectByName(name), angle })).filter((x) => x.bone);
+  for (const x of bones) x.keep = x.bone.quaternion.clone();
+  const turn = new THREE.Quaternion(), X = new THREE.Vector3(1, 0, 0);
   let wm = 0, wr = 0;
   function pose(dt, speed, runSpeed, graze) {
     const k = Math.min(1, dt * 7);
@@ -52,13 +88,14 @@ function glbActor(kind, gltf) {
     idle.setEffectiveWeight(1 - wm); walk.setEffectiveWeight(wm * (1 - wr)); run.setEffectiveWeight(wm * wr);
     walk.setEffectiveTimeScale(Math.min(2.2, Math.max(0.5, speed / def.walkAt)));
     run.setEffectiveTimeScale(Math.min(1.8, Math.max(0.6, speed / def.runAt)));
-    if (neck) neck.quaternion.copy(keep[0]);
-    if (head) head.quaternion.copy(keep[1]);
+    for (let i = 0; i < bones.length; i++) bones[i].bone.quaternion.copy(bones[i].keep);
     mixer.update(dt);
-    if (neck) { keep[0].copy(neck.quaternion); neck.quaternion.multiply(turn.setFromAxisAngle(X, def.neck * graze)); }
-    if (head) { keep[1].copy(head.quaternion); head.quaternion.multiply(turn.setFromAxisAngle(X, def.head * graze)); }
+    for (let i = 0; i < bones.length; i++) {
+      const x = bones[i];
+      x.keep.copy(x.bone.quaternion); x.bone.quaternion.multiply(turn.setFromAxisAngle(X, x.angle * graze));
+    }
   }
-  return { root, meshes, pose, mixer };
+  return { root, meshes, pose, mixer, detail };
 }
 
 let state = null;
@@ -69,8 +106,11 @@ export default {
     const { scene, terrain } = ctx;
     const world = makeWorld(terrain, ctx.colliders, (x, z, r) => ctx.propBlocks?.(x, z, r) ?? false), rand = rng(2027);
     const group = new THREE.Group(); group.name = 'animals';
-    const gltfs = {};
-    await Promise.all(Object.entries(GLB).map(async ([kind, def]) => { gltfs[kind] = await ctx.loadGLTF(`models/${def.file}.glb`).catch((e) => { console.warn('animal model', def.file, e); return null; }); }));
+    const gltfs = {}, coats = {}, rank = {};
+    await Promise.all(Object.entries(GLB).map(async ([kind, def]) => {
+      gltfs[kind] = await ctx.loadGLTF(`models/${def.file}.glb`).catch((e) => { console.warn('animal model', def.file, e); return null; });
+      if (gltfs[kind]) coats[kind] = await makeCoats(ctx, kind, gltfs[kind]);
+    }));
     const geos = {}, material = makeCodeMaterial();
     for (const name of Object.keys(CODE_SPECIES)) geos[name] = makeCodeGeometry(name);
 
@@ -86,7 +126,11 @@ export default {
         }
         if (!found) continue;
         let actor;
-        if (GLB[kind]) { if (!gltfs[kind]) continue; actor = glbActor(kind, gltfs[kind]); }
+        if (GLB[kind]) {
+          if (!gltfs[kind]) continue;
+          const k = rank[kind] = (rank[kind] ?? -1) + 1;
+          actor = glbActor(kind, gltfs[kind], coats[kind][coatIndex(kind, k)], sizeFor(k));
+        }
         else { const c = makeCodeAnimal(kind, geos[kind], material, list.length * 1.7); actor = { root: c.root, meshes: [c.root], pose: c.pose }; }
         const holder = new THREE.Group(); holder.rotation.order = 'YXZ'; holder.add(actor.root); holder.name = kind;
         group.add(holder);
@@ -97,7 +141,7 @@ export default {
     }
     const birds = makeBirds(FLOCKS, terrain.height);
     scene.add(group, birds.mesh);
-    state = { group, list, birds, world, gltfs, geos, material, frustum: new THREE.Frustum(), proj: new THREE.Matrix4(), sphere: new THREE.Sphere(new THREE.Vector3(), 2.2), right: new THREE.Vector3(), soundT: 0, callT: 6, birdT: 3, quiet: 0 };
+    state = { group, list, birds, world, gltfs, coats, geos, material, frustum: new THREE.Frustum(), proj: new THREE.Matrix4(), sphere: new THREE.Sphere(new THREE.Vector3(), 2.2), right: new THREE.Vector3(), soundT: 0, callT: 6, birdT: 3, quiet: 0 };
   },
 
   update(dt, ctx) {
@@ -149,6 +193,7 @@ export default {
       o.holder.visible = cast ? dCar < 28 || st.frustum.intersectsSphere(st.sphere) : st.frustum.intersectsSphere(st.sphere);
       if (!o.holder.visible) continue;
       for (const m of o.actor.meshes) m.castShadow = cast;
+      o.actor.detail?.(dCam * (1 + 0.4 * ctx.tierIndex)); // qualité moyenne ou basse : maillage allégé plus tôt
       const hx = Math.sin(a.yaw), hz = Math.cos(a.yaw), L = Math.max(0.3, a.spec.half);
       const pitch = -Math.atan2(terrain.height(a.x + hx * L, a.z + hz * L) - terrain.height(a.x - hx * L, a.z - hz * L), 2 * L);
       o.pitch += (pitch - o.pitch) * Math.min(1, dt * 8);
@@ -185,7 +230,8 @@ export default {
     state = null;
     ctx.scene.remove(st.group, st.birds.mesh);
     for (const o of st.list) { o.actor.mixer?.stopAllAction(); for (const m of o.actor.meshes) m.skeleton?.dispose(); }
-    for (const gltf of Object.values(st.gltfs)) gltf?.scene.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+    for (const gltf of Object.values(st.gltfs)) gltf?.scene.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
+    for (const m of Object.values(st.coats).flat()) { m.map?.dispose(); m.dispose(); }
     for (const geo of Object.values(st.geos)) geo.dispose();
     st.material.dispose(); st.birds.dispose();
     ctx.audio.ambience?.('forest', 0);

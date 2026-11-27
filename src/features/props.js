@@ -1,18 +1,19 @@
-// Objets à bousculer : cônes, caisses, tonneaux, barrières (modèles CC0) et bottes de paille (en code), avec la physique
+// Objets à bousculer : caisses, tonneaux, barrières (modèles CC0), cônes et bottes de paille (en code), avec la physique
 // de props-physics.js. Un maillage instancié par sorte ; les objets au repos ne coûtent rien.
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { makeBody, stepBody, carContact, bodyContact } from './props-physics.js';
+import { makeCodeProp } from './props-looks.js';
+import { CONE, BALE } from './props-shapes.js';
 
 const row = (n, step, y, r) => Array.from({ length: n }, (_, i) => [(i - (n - 1) / 2) * step, y, 0, r]);
 export const TYPES = {
-  cone: { file: 'cone', mass: 3.5, size: [0.56, 0.72, 0.56], com: 0.22, shape: 'cone', rate: 1.5, spheres: [[0, 0, 0, 0.2], [0, 0.28, 0, 0.09]] },
+  cone: { file: null, mass: 3.5, size: [CONE.base, CONE.height, CONE.base], com: 0.22, shape: 'cone', rate: 1.5, spheres: [[0, -0.02, 0, 0.17], [0, 0.3, 0, 0.08]] },
   crateLong: { file: 'caisse-1', mass: 22, size: [0.53, 0.46, 1.17], com: 0.23, shape: 'box', rate: 1, spheres: [[0, 0, -0.34, 0.25], [0, 0, 0, 0.25], [0, 0, 0.34, 0.25]] },
   crateLow: { file: 'caisse-2', mass: 14, size: [0.82, 0.35, 0.41], com: 0.175, shape: 'box', rate: 1.15, spheres: row(3, 0.22, 0, 0.19) },
   barrelWood: { file: 'tonneau-bois', mass: 45, size: [0.74, 0.87, 0.76], com: 0.435, shape: 'cylinder', rate: 0.8, spheres: [[0, -0.14, 0, 0.35], [0, 0.14, 0, 0.35]] },
   barrelMetal: { file: 'tonneau-metal', mass: 24, size: [0.63, 0.93, 0.64], com: 0.465, shape: 'cylinder', rate: 0.9, spheres: [[0, -0.18, 0, 0.31], [0, 0.18, 0, 0.31]] },
   barrier: { file: 'barriere-beton', mass: 260, size: [1.56, 1.11, 0.44], com: 0.42, shape: 'box', rate: 0.6, spheres: [...row(5, 0.3, -0.2, 0.21), ...row(5, 0.3, 0.32, 0.17)] },
-  bale: { file: null, mass: 20, size: [1.1, 0.55, 0.6], com: 0.275, shape: 'box', rate: 0.7, spheres: row(3, 0.28, 0, 0.27) },
+  bale: { file: null, mass: 20, size: BALE.size, com: 0.275, shape: 'box', rate: 0.7, spheres: row(3, 0.28, 0, 0.27) },
 };
 
 // [sorte, avancée, décalage vers la droite, cap relatif] par rapport au départ (voiture en 0,0, cap 2,2 rad)
@@ -24,21 +25,6 @@ export const COURSE = [
   ['barrier', 22, -9, 1.35], ['barrier', 24.4, -9.4, 1.5], ['barrier', 26.8, -9.6, 1.65],
   ['cone', 20, -7.4], ['cone', 29, -7.8], ['barrelMetal', 15, -11], ['crateLong', 33, 8.5, 0.9],
 ];
-
-function strawTexture() {
-  const c = document.createElement('canvas'); c.width = c.height = 128;
-  const g = c.getContext('2d');
-  g.fillStyle = '#b3903f'; g.fillRect(0, 0, 128, 128);
-  let s = 3; const r = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
-  for (let i = 0; i < 1100; i++) {
-    const x = r() * 128, y = r() * 128;
-    g.strokeStyle = `hsl(${38 + r() * 12} ${45 + r() * 25}% ${32 + r() * 40}%)`; g.lineWidth = 0.6 + r();
-    g.beginPath(); g.moveTo(x, y); g.lineTo(x + (r() - 0.5) * 6, y + 4 + r() * 14); g.stroke();
-  }
-  g.fillStyle = '#4d3b1e'; for (const x of [34, 91]) g.fillRect(x, 0, 3, 128); // ficelles
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  return t;
-}
 
 async function loadModel(ctx, type) {
   const def = TYPES[type];
@@ -52,8 +38,7 @@ async function loadModel(ctx, type) {
     } catch (e) { console.warn('prop model', def.file, e); return null; }
     return null;
   }
-  const geometry = new RoundedBoxGeometry(...def.size, 2, 0.07); geometry.translate(0, def.size[1] / 2, 0);
-  return { geometry, material: new THREE.MeshStandardMaterial({ map: strawTexture(), roughness: 1 }) };
+  return makeCodeProp(type);
 }
 
 // Pose un objet debout sur le relief, endormi.
@@ -90,7 +75,7 @@ export default {
       sets[type] = { mesh, used: 0, changed: false };
     }));
 
-    const fx = Math.sin(2.2), fz = Math.cos(2.2), items = [];
+    const fx = Math.sin(2.2), fz = Math.cos(2.2), items = [], tint = new THREE.Color();
     for (const [type, ahead, side, turn = 0] of COURSE) {
       const set = sets[type];
       if (!set) continue;
@@ -108,6 +93,8 @@ export default {
       const item = { type, body, set, index: set.used++, home: { x, z, yaw: 2.2 + turn }, sound: 0, thud: 0 };
       items.push(item);
       write(item);
+      // chaque cône et chaque botte a sa propre usure : teinte légèrement différente
+      if (!TYPES[type].file) set.mesh.setColorAt(item.index, tint.setScalar(0.84 + 0.16 * ((item.index * 0.618034) % 1)));
     }
     for (const set of Object.values(sets)) { set.mesh.instanceMatrix.needsUpdate = true; set.mesh.computeBoundingSphere(); set.changed = false; }
     scene.add(group);
