@@ -295,9 +295,11 @@ function frame(now) {
 
   // caméra
   let dy = car.yaw - camYaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); camYaw += dy * (1 - Math.exp(-3 * dt));
-  const sp = Math.abs(car.speed), dist = 7.4 + Math.min(sp, 40) * 0.05;
+  // téléphone debout : le champ horizontal est étroit, la caméra recule, monte et ouvre l'angle pour que la voiture ne bouche pas l'écran
+  const tall = Math.max(0, 1 - camera.aspect);
+  const sp = Math.abs(car.speed), dist = (7.4 + Math.min(sp, 40) * 0.05) * (1 + 0.5 * tall);
   camPos.set(car.x - Math.sin(camYaw) * dist, 0, car.z - Math.cos(camYaw) * dist);
-  const wantY = Math.max(car.y + 2.8 + sp * 0.01, height(camPos.x, camPos.z) + 1.2);
+  const wantY = Math.max(car.y + 2.8 + sp * 0.01 + 2.2 * tall, height(camPos.x, camPos.z) + 1.2);
   camY += (wantY - camY) * (1 - Math.exp(-6 * dt)); camY = Math.max(camY, height(camPos.x, camPos.z) + 1.0);
   if (!ctx.state.cameraOverride) {
     camera.position.set(camPos.x, camY, camPos.z);
@@ -309,7 +311,7 @@ function frame(now) {
     const an = car.yaw + (VIEW[0] * Math.PI) / 180;
     camera.position.set(car.x + Math.sin(an) * VIEW[1], car.model.position.y + VIEW[2], car.z + Math.cos(an) * VIEW[1]); camera.position.y = Math.max(camera.position.y, height(camera.position.x, camera.position.z) + 0.5); camera.lookAt(car.x, car.model.position.y + 0.6 + (VIEW[3] || 0), car.z);
   }
-  const fov = VIEW ? 38 : 60 + (reduced ? 0 : Math.min(sp / 46, 1) * 9);
+  const fov = VIEW ? 38 : 60 + 18 * tall + (reduced ? 0 : Math.min(sp / 46, 1) * 9);
   if (Math.abs(fov - camera.fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
   // forêt : niveaux de détail autour de la caméra, ombres autour du centre d'intérêt, feuillage effacé entre la caméra et la voiture

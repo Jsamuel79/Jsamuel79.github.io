@@ -59,6 +59,13 @@
   #btn-horn { bottom: calc(var(--pad-b) + 214px); right: max(36px, calc(env(safe-area-inset-right) + 16px)); }
   #btn-view { bottom: calc(var(--pad-b) + 274px); right: max(36px, calc(env(safe-area-inset-right) + 16px)); }
   /* écran bas (téléphone couché) : klaxon et vue en seconde colonne, à gauche du bouton de dérapage */
+  /* téléphone debout : klaxon et vue en haut à gauche, sinon la colonne de droite recouvre la voiture */
+  @media (min-height: 521px) {
+    #btn-horn, #btn-view { right: auto; left: max(20px, env(safe-area-inset-left)); bottom: auto; }
+    #btn-horn { top: calc(var(--top, 14px) + 52px); }
+    #btn-view { top: calc(var(--top, 14px) + 110px); }
+  }
+  @media (pointer: coarse) and (min-height: 521px) { body #note { top: calc(var(--top, 14px) + 172px); max-width: min(190px, 52vw); } }
   @media (max-height: 520px) {
     #btn-horn { bottom: calc(var(--pad-b) + 4px); right: max(116px, calc(env(safe-area-inset-right) + 96px)); }
     #btn-view { bottom: calc(var(--pad-b) + 64px); right: max(116px, calc(env(safe-area-inset-right) + 96px)); }
