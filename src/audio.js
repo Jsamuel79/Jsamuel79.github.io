@@ -1,10 +1,42 @@
-// Son entièrement synthétisé en WebAudio (aucun fichier) : moteur quatre cylindres, roulement sur herbe et terre,
-// vent, glisse, chocs, grillons la nuit. Coupé par défaut ; l'AudioContext n'est créé qu'au premier geste qui l'active.
-// Tous les nœuds continus sont créés une fois ; seuls les chocs créent des nœuds, qui s'arrêtent d'eux-mêmes.
+// Son en WebAudio. Synthétisés : moteur quatre cylindres, roulement sur herbe et terre, vent, glisse, chocs sourds,
+// grillons la nuit, cygne, moulinet. Enregistrés (CC0, voir assets/PROVENANCE.md) : bruitages et ambiances, chargés seulement
+// après activation du son. Coupé par défaut ; l'AudioContext n'est créé qu'au premier geste qui l'active.
+// Les nœuds continus sont créés une fois (au plus une source par ambiance) ; les bruits brefs créent des nœuds qui
+// s'arrêtent et se débranchent d'eux-mêmes.
 
 const IDLE_RPM = 850, MAX_RPM = 6400;
 const SHIFT_TIME = 0.16; // creux de charge pendant un passage de rapport (s)
 const IMPACT_GAP = 0.1; // délai minimal entre deux chocs (s)
+
+const SOUND_PATH = './assets/sounds/';
+const MAX_VOICES = 16; // bruits brefs simultanés
+const NAME_GAP = 0.05; // délai minimal entre deux fois le même nom (s)
+
+// Nom public -> fichiers (variantes tirées au sort) et niveau dans le mélange. « swan » et « reel » : synthèse.
+const SOUNDS = {
+  crash_light: { files: ['crash_light_1', 'crash_light_2'], level: 0.7 },
+  crash_heavy: { files: ['crash_heavy'], level: 0.9 },
+  glass: { files: ['glass_1', 'glass_2'], level: 0.55 },
+  metal_fall: { files: ['metal_fall_1', 'metal_fall_2'], level: 0.55 },
+  prop_hit: { files: ['prop_hit_1', 'prop_hit_2'], level: 0.6 },
+  splash: { files: ['splash_1', 'splash_2'], level: 0.7 },
+  paddle: { files: ['paddle_1', 'paddle_2'], level: 0.85 },
+  cast: { files: ['cast'], level: 0.5 },
+  reel: { synth: 'reel', level: 0.35, hold: 0.2 }, // relançable seulement dans les 0,2 dernières secondes
+  bite: { files: ['bite'], level: 0.6 },
+  catch: { files: ['catch'], level: 0.7 },
+  duck: { files: ['duck_1', 'duck_2'], level: 0.45 },
+  swan: { synth: 'swan', level: 0.45 },
+  bird: { files: ['bird_1', 'bird_2', 'bird_3'], level: 0.3 },
+  animal: { files: ['animal_1', 'animal_2'], level: 0.4 },
+};
+// Ambiances : fichier et niveau à 1.
+const AMBIENCES = {
+  lake: { file: 'amb_lake', level: 0.55 },
+  desert_wind: { file: 'amb_desert_wind', level: 0.3 },
+  forest: { file: 'amb_forest', level: 0.55 },
+};
+const has = (table, name) => Object.prototype.hasOwnProperty.call(table, name);
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const num = (x) => (Number.isFinite(x) ? x : 0);
@@ -19,6 +51,19 @@ function random(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+// Moulinet : cliquet d'environ 26 dents par seconde, chaque clic étant un bref choc métallique amorti.
+function makeReel(ctx, rand) {
+  const sr = ctx.sampleRate, n = Math.floor(0.7 * sr), buffer = ctx.createBuffer(1, n, sr), d = buffer.getChannelData(0);
+  for (let t = 0.005; t < 0.68; t += (1 / 26) * (0.92 + 0.16 * rand())) {
+    const start = Math.floor(t * sr), pitch = 2600 + 500 * rand(), amp = 0.5 + 0.3 * rand();
+    for (let i = 0; i < 0.012 * sr && start + i < n; i++) {
+      const s = i / sr;
+      d[start + i] += amp * Math.exp(-s * 520) * (0.6 * Math.sin(2 * Math.PI * pitch * s) + 0.4 * (rand() * 2 - 1));
+    }
+  }
+  return buffer;
 }
 
 // Boucle sans couture : la fin du signal est fondue dans son début (puissance constante).
@@ -119,9 +164,60 @@ function softClip() {
   return curve;
 }
 
+// ---------------------------------------------------------------- Fichiers et sons calculés
+// Boucle sans clic quel que soit le codec : on écarte les bords (silence d'encodage du mp3) puis on fond la fin
+// dans le début, à puissance constante.
+export function seamless(ctx, source, fade = 1.5, trim = 0.08) {
+  const sr = source.sampleRate, skip = Math.floor(trim * sr);
+  const f = Math.floor(Math.min(fade, source.duration / 4) * sr), n = source.length - 2 * skip - f;
+  if (n <= f) return source;
+  const buf = ctx.createBuffer(source.numberOfChannels, n, sr);
+  for (let c = 0; c < source.numberOfChannels; c++) {
+    const raw = source.getChannelData(c), out = buf.getChannelData(c);
+    out.set(raw.subarray(skip, skip + n));
+    for (let i = 0; i < f; i++) {
+      const w = (i / f) * (Math.PI / 2);
+      out[i] = raw[skip + i] * Math.sin(w) + raw[skip + n + i] * Math.cos(w);
+    }
+  }
+  return buf;
+}
+
+// Cygne (aucun enregistrement CC0 trouvé) : deux appels nasillards, dents de scie filtrées par des formants fixes.
+function makeSwan(ctx, rnd) {
+  const sr = ctx.sampleRate, n = Math.floor(0.85 * sr);
+  const buf = ctx.createBuffer(1, n, sr), out = buf.getChannelData(0);
+  const resonator = (freq, q) => {
+    const w = (2 * Math.PI * freq) / sr, alpha = Math.sin(w) / (2 * q), a0 = 1 + alpha;
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    return (x) => {
+      const y = (alpha * (x - x2) + 2 * Math.cos(w) * y1 - (1 - alpha) * y2) / a0;
+      x2 = x1; x1 = x; y2 = y1; y1 = y;
+      return y;
+    };
+  };
+  const formants = [[resonator(720, 5), 1], [resonator(1450, 6), 0.8], [resonator(2600, 8), 0.35]];
+  for (const call of [{ at: 0.02, dur: 0.3, from: 330, to: 370 }, { at: 0.42, dur: 0.4, from: 390, to: 300 }]) {
+    const start = Math.floor(call.at * sr), len = Math.floor(call.dur * sr);
+    let phase = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      const freq = (call.from + (call.to - call.from) * t) * (1 + 0.025 * Math.sin((2 * Math.PI * 31 * i) / sr));
+      phase = (phase + freq / sr) % 1;
+      const x = 2 * phase - 1 + 0.25 * (rnd() * 2 - 1);
+      const env = Math.min(1, t / 0.12, (1 - t) / 0.3);
+      for (const [band, level] of formants) out[start + i] += band(x) * level * env;
+    }
+  }
+  let peak = 0;
+  for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(out[i]));
+  for (let i = 0; i < n; i++) out[i] *= 0.65 / (peak || 1);
+  return buf;
+}
+
 // ---------------------------------------------------------------- Paysage sonore
 // Construit le graphe sur un contexte donné (AudioContext, ou OfflineAudioContext pour les essais).
-export function createSoundscape(ctx) {
+export function createSoundscape(ctx, path = SOUND_PATH) {
   const rnd = random(20261127);
 
   const gain = (value, to) => { const g = ctx.createGain(); g.gain.value = value; if (to) g.connect(to); return g; };
@@ -291,11 +387,99 @@ export function createSoundscape(ctx) {
     if (impact > 0.03 && ctx.currentTime - lastImpact >= IMPACT_GAP) { lastImpact = ctx.currentTime; thump(impact); }
   }
 
-  return { master, update };
+  // --- bruitages et ambiances enregistrés
+  const files = new Map(); // nom de fichier -> promesse
+  const buffers = new Map(); // nom de fichier -> AudioBuffer décodé
+
+  const decode = (data) => new Promise((resolve, reject) => { ctx.decodeAudioData(data, resolve, reject)?.catch(reject); });
+
+  // Ne rejette jamais : un fichier absent ou illisible donne null et le son reste sans effet.
+  function fetchSound(file) {
+    let promise = files.get(file);
+    if (!promise) {
+      promise = fetch(`${path}${file}.mp3`)
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status))))
+        .then(decode)
+        .then((buffer) => { buffers.set(file, buffer); return buffer; })
+        .catch(() => null);
+      files.set(file, promise);
+    }
+    return promise;
+  }
+
+  let swan = null;
+  const swanBuffer = () => (swan ??= makeSwan(ctx, random(7)));
+  let reelClicks = null;
+  const reelBuffer = () => (reelClicks ??= makeReel(ctx, random(11)));
+  const preload = () => Promise.all(Object.values(SOUNDS).flatMap((s) => s.files ?? []).map(fetchSound));
+
+  const effects = gain(1, master);
+  const voices = new Map(); // source en cours -> { name, end }
+  const lastStart = new Map(), lastVariant = new Map();
+
+  function play(name, { volume = 1, rate = 1, pan = 0 } = {}) {
+    if (!has(SOUNDS, name)) return false;
+    const sound = SOUNDS[name], t = ctx.currentTime;
+    const level = clamp(Number.isFinite(volume) ? volume : 1, 0, 1.5) * sound.level;
+    if (level <= 0 || voices.size >= MAX_VOICES || t - (lastStart.get(name) ?? -1) < NAME_GAP) return false;
+    if (sound.hold !== undefined) for (const v of voices.values()) if (v.name === name && v.end - t > sound.hold) return false;
+
+    let buffer;
+    if (sound.synth) buffer = sound.synth === 'swan' ? swanBuffer() : reelBuffer();
+    else {
+      let i = Math.floor(Math.random() * sound.files.length);
+      if (sound.files.length > 1 && i === lastVariant.get(name)) i = (i + 1) % sound.files.length;
+      lastVariant.set(name, i);
+      buffer = buffers.get(sound.files[i]);
+      if (!buffer) { fetchSound(sound.files[i]); return false; } // pas encore là : on ne joue pas en retard
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const speed = clamp(Number.isFinite(rate) ? rate : 1, 0.25, 4) * (0.96 + 0.08 * Math.random());
+    source.playbackRate.value = speed;
+    const chain = [source, gain(level)];
+    if (ctx.createStereoPanner) {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = clamp(num(pan), -1, 1);
+      chain.push(panner);
+    }
+    chain.forEach((node, i) => node.connect(chain[i + 1] ?? effects));
+    voices.set(source, { name, end: t + buffer.duration / speed });
+    lastStart.set(name, t);
+    source.onended = () => { voices.delete(source); chain.forEach((node) => node.disconnect()); };
+    source.start(t);
+    return true;
+  }
+
+  const beds = new Map(); // nom d'ambiance -> { level, node }
+
+  // Niveau voulu (0..1) ; la source n'est créée qu'une fois, ensuite seul son volume change (fondu doux).
+  function ambience(name, level0to1) {
+    if (!has(AMBIENCES, name)) return Promise.resolve();
+    let bed = beds.get(name);
+    const level = unit(level0to1);
+    if (!bed) {
+      if (level === 0) return Promise.resolve();
+      bed = { level, node: null };
+      beds.set(name, bed);
+      return fetchSound(AMBIENCES[name].file).then((buffer) => {
+        if (!buffer) return;
+        bed.node = gain(0, master);
+        loop(seamless(ctx, buffer), bed.node);
+        to(bed.node.gain, bed.level * AMBIENCES[name].level, 0.8);
+      });
+    }
+    bed.level = level;
+    if (bed.node) to(bed.node.gain, level * AMBIENCES[name].level, 0.8);
+    return Promise.resolve();
+  }
+
+  return { master, update, play, ambience, preload };
 }
 
 // ---------------------------------------------------------------- Branchement à la page
-const SILENT = { update() {}, suspend() {}, resume() {} };
+const SILENT = { update() {}, suspend() {}, resume() {}, play() {}, ambience() {} };
 
 export function setupAudio() {
   const button = document.getElementById('sound');
@@ -304,6 +488,7 @@ export function setupAudio() {
   if (!Context) { unavailable(); return SILENT; }
 
   let ctx = null, scape = null, on = false, held = false, broken = false, timer = 0;
+  const wanted = new Map(); // ambiances demandées, y compris son coupé
   const wake = () => { ctx.resume().catch(() => {}); };
   const sleep = () => { ctx.suspend().catch(() => {}); };
 
@@ -329,6 +514,8 @@ export function setupAudio() {
     if (on) {
       held = false; wake();
       level.setTargetAtTime(1, ctx.currentTime, 0.12);
+      scape.preload();
+      wanted.forEach((value, name) => scape.ambience(name, value));
     } else {
       level.setTargetAtTime(0, ctx.currentTime, 0.025);
       timer = setTimeout(sleep, 200); // après le fondu, pour couper sans clic
@@ -351,6 +538,14 @@ export function setupAudio() {
 
   return {
     update(state, dt) { if (on && !held && ctx.state === 'running') scape.update(state, dt); },
+    // Bruit bref ; sans effet si le son est coupé, le nom inconnu ou le fichier pas (encore) là.
+    play(name, options) { if (on && !held && ctx.state === 'running') scape.play(name, options ?? {}); },
+    // Peut être appelé à chaque image ; le niveau est retenu et appliqué quand le son est activé.
+    ambience(name, level0to1) {
+      if (!has(AMBIENCES, name)) return;
+      wanted.set(name, unit(level0to1));
+      if (on) scape.ambience(name, level0to1);
+    },
     suspend() { held = true; if (ctx) sleep(); },
     resume() { held = false; if (ctx && on) wake(); },
   };

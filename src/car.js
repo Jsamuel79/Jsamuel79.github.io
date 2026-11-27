@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { height, gradient, surface, R_OPEN } from './terrain.js';
+import { height, gradient, surface, R_OPEN, LAKE } from './terrain.js';
 import { colliders } from './collide.js';
 
 const G = 9.81;
@@ -28,7 +28,7 @@ function carMaterials() {
     grille: S({ color: '#08080a', roughness: 0.5, metalness: 0.3 }),
     shell: S({ color: '#0d0d0f', roughness: 0.85 }),
     seat: S({ color: '#6b3a22', roughness: 0.62 }),
-    mirror: S({ color: '#e8eaee', metalness: 1, roughness: 0.03, vertexColors: false }),
+    mirror: S({ color: '#4a4e55', metalness: 1, roughness: 0.06, vertexColors: false }),
     chrome: S({ color: '#9a9ca2', metalness: 1, roughness: 0.18 }),
     trim: S({ color: '#0a0a0b', roughness: 0.35, metalness: 0.4 }),
     head: P({ color: '#d9dde2', roughness: 0.08, metalness: 0.2, clearcoat: 1, emissive: '#fff1d0', emissiveIntensity: 0.25, vertexColors: false }),
@@ -79,123 +79,183 @@ export function disposeCarModel(car) {
   for (const m of Object.values(car.userData.mats)) m.dispose();
 }
 
-// ---------------------------------------------------------------- Physique arcade
-// Le véhicule garde sa vitesse monde quand il tourne : c'est ce qui donne la dérive (le grip rattrape ensuite la vitesse latérale).
+// ---------------------------------------------------------------- Physique
+// Corps suspendu à quatre ressorts amortis (pompage, tangage, roulis), posé sur le relief roue par roue. La charge de chaque
+// roue vient de son ressort : accélérer, freiner ou virer déplace donc la masse, et l'adhérence de chaque pneu suit sa charge.
+// Pneus : effort latéral selon l'angle de dérive (monte jusqu'à un pic puis glisse), effort moteur/frein, le tout borné par le
+// cercle d'adhérence (mu x charge). Transmission intégrale à dominante arrière ; frein à main = roues arrière bloquées.
+// Tangage et roulis sont traités en petits angles (la voiture ne se retourne pas : choix de jouabilité).
+const MASS = 1400, I_YAW = 2300, I_PITCH = 1900, I_ROLL = 560, H_CG = 0.52;
+const K_SPRING = 46000, C_DAMP = 4100, DROOP = 0.075, BUMP = 0.085, K_BUMP = 260000, K_ARB = 14000;
+const P_MAX = 215000, F_MAX = 9800, F_BRAKE = 15500, MU = 1.05, A_PEAK = 0.15;
+const WHEELS = [[WX_F, WZ_F], [-WX_F, WZ_F], [WX_R, WZ_R], [-WX_R, WZ_R]]; // +x = côté gauche
+const STATIC = WHEELS.map(([, lz]) => (MASS * G * (lz > 0 ? -WZ_R : WZ_F) / (WZ_F - WZ_R) / 2) / K_SPRING); // écrasement au repos
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+// courbe d'adhérence : linéaire puis pic à s = 1, puis glisse (85 % du pic)
+const tyre = (s) => { const a = Math.abs(s); return Math.sign(s) * (a < 1 ? a * (1.5 - 0.5 * a * a) : 1 - 0.15 * Math.min(1, (a - 1) / 2.5)); };
+
 export class Car {
   constructor(model) {
     this.model = model; this.parts = model.userData.parts;
     this.grad = { x: 0, z: 0 }; this.surf = { type: 'grass', grip: 1, drag: 0.11, dust: [0.56, 0.48, 0.38], water: 0 };
     this.rpm = 0.12; this.gear = 1;
+    this.w = WHEELS.map(([lx, lz], i) => ({ lx, lz, front: lz > 0, g: 0, z: 0, load: 0, spin: 0, omega: 0, slip: 0, air: true, i }));
     this.reset();
   }
-  reset() {
-    this.x = 0; this.z = 0; this.yaw = 2.2; this.vx = 0; this.vz = 0; this.yawRate = 0; this.steer = 0;
-    this.y = height(0, 0); this.vy = 0; this.grounded = true; this.landing = 0;
-    this.pitch = 0; this.roll = 0; this.bounce = 0; this.bounceV = 0; this.slip = 0; this.speed = 0; this.braking = false; this.reverse = false;
-    this.spin = 0; this.hit = 0;
+  // Remet la voiture au départ (ou en x, z donnés), à l'arrêt, neuve : power = 1, pull = 0.
+  reset(x = 0, z = 0, yaw = 2.2) {
+    this.x = x; this.z = z; this.yaw = yaw; this.vx = 0; this.vz = 0; this.yawRate = 0; this.steer = 0;
+    this.by = height(x, z); this.y = this.by; this.vy = 0; this.grounded = true; this.landing = 0; this.airTime = 0;
+    this.pitch = 0; this.roll = 0; this.pitchRate = 0; this.rollRate = 0; this.slip = 0; this.speed = 0; this.braking = false; this.reverse = false;
+    this.hit = 0; this.sink = 0; this.vyAir = 0;
+    this.power = 1; // 1 = neuve, 0.3 = très abîmée : borne la puissance et l'effort moteur (module de casse)
+    this.pull = 0;  // -1..1 : la direction tire d'un côté (module de casse)
+    // assiette posée sur la pente
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const hA = (lx, lz) => height(x + fx * lz + fz * lx, z + fz * lz - fx * lx);
+    this.pitch = Math.atan2((hA(WX, WZ_F) + hA(-WX, WZ_F) - hA(WX, WZ_R) - hA(-WX, WZ_R)) / 2, WZ_F - WZ_R);
+    this.roll = Math.atan2((hA(WX, WZ_F) + hA(WX, WZ_R) - hA(-WX, WZ_F) - hA(-WX, WZ_R)) / 2, 2 * WX);
+    for (const w of this.w) { w.g = hA(w.lx, w.lz); w.fresh = true; w.spin = 0; }
   }
   get fx() { return Math.sin(this.yaw); }
   get fz() { return Math.cos(this.yaw); }
 
   update(dt, inp) {
-    const n = Math.max(1, Math.ceil(dt / (1 / 90))); const h = dt / n;
+    surface(this.x, this.z, this.surf); gradient(this.x, this.z, this.grad);
+    const n = Math.max(1, Math.ceil(dt * 200)), h = dt / n;
     for (let i = 0; i < n; i++) this.step(h, inp);
     this.applyVisual(dt, inp);
   }
 
   step(dt, inp) {
-    let fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), rx = fz, rz = -fx;
-    let vl = this.vx * fx + this.vz * fz, vlat = this.vx * rx + this.vz * rz;
-    const ground = this.grounded;
-    // moteur, frein, marche arrière
-    let a = 0; this.braking = false; this.reverse = false;
-    if (ground) {
-      if (inp.throttle > 0.01) a += inp.throttle * 15.5 * Math.max(0, 1 - Math.max(vl, 0) / 46) * (vl < -0.5 ? 3 : 1);
-      if (inp.brake > 0.01) {
-        if (vl > 0.8) { a -= inp.brake * 27; this.braking = true; }
-        else { a -= inp.brake * 7.5 * Math.max(0, 1 - Math.max(-vl, 0) / 11); this.reverse = true; }
-      }
-      surface(this.x, this.z, this.surf);
-      a -= vl * this.surf.drag + Math.sign(vl) * Math.min(0.9, Math.abs(vl) * 2);
-      if (inp.throttle < 0.01 && inp.brake < 0.01 && Math.abs(vl) < 0.6) vl *= Math.exp(-4 * dt);
-      gradient(this.x, this.z, this.grad);
-      a -= G * 0.9 * (this.grad.x * fx + this.grad.z * fz);
-      vlat -= G * 0.9 * (this.grad.x * rx + this.grad.z * rz) * dt;
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), rx = fz, rz = -fx; // avant, gauche
+    const vl = this.vx * fx + this.vz * fz, vlat = this.vx * rx + this.vz * rz, sp = Math.abs(vl), surf = this.surf;
+    // --- commandes
+    const steerMax = 0.56 / (1 + sp / 11) + 0.035;
+    const target = clamp(inp.steer * steerMax + this.pull * 0.05 * Math.min(1, sp / 6), -0.6, 0.6);
+    this.steer += clamp(target - this.steer, -2.6 * dt, 2.6 * dt);
+    let drive = 0, brake = 0; this.braking = false; this.reverse = false;
+    const pw = clamp(this.power, 0.15, 1);
+    if (inp.throttle > 0.01) { if (vl < -1) { brake = inp.throttle; this.braking = true; } else drive = inp.throttle * Math.min(F_MAX * (0.55 + 0.45 * pw), (P_MAX * pw) / Math.max(sp, 4)); }
+    if (inp.brake > 0.01) {
+      if (vl > 0.8) { brake = Math.max(brake, inp.brake); this.braking = true; }
+      else { drive = -inp.brake * F_MAX * 0.5 * pw * Math.max(0, 1 - Math.max(-vl, 0) / 12); this.reverse = true; }
     }
-    vl += a * dt;
-    // direction : angle de braquage lissé, réduit avec la vitesse
-    const sp = Math.abs(vl);
-    const target = inp.steer * 0.58 / (1 + sp / 13);
-    this.steer += (target - this.steer) * (1 - Math.exp(-9 * dt));
-    let yr = ground ? (vl / WHEELBASE) * Math.tan(this.steer) : this.yawRate * 0.98;
-    if (ground && inp.hand && sp > 6) yr *= 1.45;
-    yr = Math.max(-2.3, Math.min(2.3, yr));
-    this.yawRate += (yr - this.yawRate) * (1 - Math.exp(-14 * dt));
-    // la vitesse monde est conservée pendant la rotation
-    let wx = fx * vl + rx * vlat, wz = fz * vl + rz * vlat;
+    const parked = drive === 0 && brake === 0 && sp < 0.5;
+    const mu = MU * surf.grip, sinSt = Math.sin(this.steer), cosSt = Math.cos(this.steer);
+    // --- roues : ressort, charge, pneu
+    let Fx = 0, Fz = 0, Fy = 0, Tyaw = 0, Mpitch = 0, Mroll = 0, loaded = 0, slipSum = 0, FL = 0, FS = 0;
+    const comp = [0, 0, 0, 0];
+    for (const w of this.w) {
+      const px = this.x + fx * w.lz + rx * w.lx, pz = this.z + fz * w.lz + rz * w.lx;
+      const g = height(px, pz) - this.sink, gdot = w.fresh ? 0 : (g - w.g) / dt; w.g = g; w.fresh = false;
+      const zb = this.by + w.lz * this.pitch + w.lx * this.roll - g;           // hauteur de caisse à cette roue (0 = repos sur sol plat)
+      const zdot = this.vy + w.lz * this.pitchRate + w.lx * this.rollRate - gdot;
+      const c = STATIC[w.i] - zb; comp[w.i] = c; w.z = zb;
+      let N = c > 0 ? K_SPRING * c - C_DAMP * clamp(zdot, -3, 3) : 0;
+      if (zb < -BUMP) N += K_BUMP * (-BUMP - zb) - C_DAMP * 2 * Math.min(0, zdot); // butée
+      w.load = N = Math.max(0, N); w.air = N <= 0;
+    }
+    // barres antiroulis : report de charge entre les deux roues d'un essieu
+    for (const a of [0, 2]) { const d = K_ARB * (comp[a] - comp[a + 1]); for (const [k, sg] of [[a, 1], [a + 1, -1]]) if (!this.w[k].air) this.w[k].load = Math.max(0, this.w[k].load + sg * d); }
+    for (const w of this.w) {
+      const N = w.load;
+      Fy += N; Mpitch += N * w.lz; Mroll += N * w.lx;
+      // vitesse du point de contact, dans le repère de la roue
+      const ox = fx * w.lz + rx * w.lx, oz = fz * w.lz + rz * w.lx;      // bras de levier monde
+      const pvx = this.vx + this.yawRate * oz, pvz = this.vz - this.yawRate * ox; // v + omega x r (lacet positif = vers la gauche)
+      let hx = fx, hz = fz; if (w.front) { hx = fx * cosSt + rx * sinSt; hz = fz * cosSt + rz * sinSt; }
+      const sx = hz, sz = -hx;                                              // gauche de la roue
+      const vLong = pvx * hx + pvz * hz, vSide = pvx * sx + pvz * sz;
+      if (N <= 0) { w.omega += (vLong / WHEEL_R - w.omega) * Math.min(1, dt * 1.5); w.slip = 0; w.spin += w.omega * dt; continue; }
+      loaded++;
+      const cap = mu * N;
+      let fl, fs;
+      const locked = (inp.hand && !w.front) || (brake > 0.98 && sp < 0.4);
+      if (locked && Math.hypot(vLong, vSide) > 0.4) { // roue bloquée : le pneu frotte, la force s'oppose au glissement
+        const v = Math.hypot(vLong, vSide), k = Math.min(1, v / 1.2) * 0.88; fl = (-vLong / v) * cap * k; fs = (-vSide / v) * cap * k; w.omega = 0; w.slip = 1;
+      } else {
+        fs = -cap * tyre(Math.atan2(vSide, Math.abs(vLong) + 1.6) / A_PEAK);
+        fl = drive * (w.front ? 0.2 : 0.3);
+        if (brake > 0) fl -= Math.sign(vLong) * Math.min(1, Math.abs(vLong) / 0.6) * brake * F_BRAKE * (w.front ? 0.31 : 0.19);
+        if (locked || parked) fl = -clamp(vLong * 4000, -cap, cap);        // à l'arrêt : le pneu tient la voiture dans la pente
+        fl -= vLong * surf.drag * MASS * 0.25 * (1 + (surf.type === 'sand' || surf.type === 'mud' ? 1.6 * Math.exp(-sp / 5) : 0)); // roulement (sable, boue : enlisement à basse vitesse)
+        const over = Math.hypot(fl, fs) / cap;
+        let spinX = 0;
+        if (over > 1) { if (Math.abs(fl) > cap) spinX = Math.abs(fl) / cap - 1; fl /= over; fs /= over; }
+        w.slip = clamp(over - 1 + Math.abs(vSide) / 9, 0, 1);
+        const wTarget = vLong / WHEEL_R + Math.sign(drive) * Math.min(spinX, 1.5) * 14 * (brake > 0 ? 0 : 1);
+        w.omega += (wTarget - w.omega) * Math.min(1, dt * 10);
+      }
+      w.spin += w.omega * dt; slipSum += w.slip;
+      const wx = hx * fl + sx * fs, wz = hz * fl + sz * fs;
+      Fx += wx; Fz += wz; Tyaw += oz * wx - ox * wz; FL += wx * fx + wz * fz; FS += wx * rx + wz * rz;
+    }
+    // --- forces de caisse
+    const air = 0.42 * Math.hypot(this.vx, this.vz);
+    Fx -= air * this.vx; Fz -= air * this.vz;
+    Fx -= Fy * this.grad.x; Fz -= Fy * this.grad.z;                        // la réaction du sol est inclinée par la pente
+    if (surf.water > 0.02) {                                               // eau : forte résistance ; au-delà de 0,4 m la voiture est repoussée vers la rive
+      const kd = MASS * (0.5 + 2.2 * Math.min(surf.water, 1)); Fx -= kd * this.vx; Fz -= kd * this.vz;
+      if (surf.water > 0.4) { const dx = this.x - LAKE.x, dz = this.z - LAKE.z, d = Math.hypot(dx, dz) || 1, k = MASS * Math.min(14, (surf.water - 0.4) * 30); Fx += (dx / d) * k; Fz += (dz / d) * k; }
+    }
+    this.vx += (Fx / MASS) * dt; this.vz += (Fz / MASS) * dt;
+    this.vy += (Fy / MASS - G) * dt;
+    Tyaw -= this.yawRate * (loaded ? 900 : 60);
+    this.yawRate += (Tyaw / I_YAW) * dt;
+    this.pitchRate += ((Mpitch + FL * H_CG) / I_PITCH - this.pitchRate * (loaded ? 0.6 : 0.3)) * dt;
+    this.rollRate += ((Mroll + FS * H_CG) / I_ROLL - this.rollRate * (loaded ? 0.8 : 0.3)) * dt;
+    if (!loaded) { this.pitchRate -= this.pitch * 1.2 * dt; this.rollRate -= this.roll * 2.5 * dt; } // en l'air : retour lent à plat
+    // à l'arrêt sans commande : frottement statique, la voiture tient dans la pente tant que les pneus le peuvent
+    if (parked && loaded >= 3 && Math.hypot(this.vx, this.vz) < 0.6 && Math.hypot(this.grad.x, this.grad.z) < mu * 0.8) { const k = Math.exp(-40 * dt); this.vx *= k; this.vz *= k; this.yawRate *= k; if (Math.hypot(this.vx, this.vz) < 0.05) this.vx = this.vz = 0; }
     this.yaw += this.yawRate * dt;
-    fx = Math.sin(this.yaw); fz = Math.cos(this.yaw); rx = fz; rz = -fx;
-    vl = wx * fx + wz * fz; vlat = wx * rx + wz * rz;
-    const grip = ground ? (inp.hand ? 1.3 : 7.2 * this.surf.grip) : 0.15;
-    this.slip = Math.abs(vlat);
-    vlat *= Math.exp(-grip * dt);
-    this.vx = fx * vl + rx * vlat; this.vz = fz * vl + rz * vlat;
-    this.x += this.vx * dt; this.z += this.vz * dt;
-    // collisions : trois cercles (avant, centre, arrière) contre troncs et rochers
+    this.x += this.vx * dt; this.z += this.vz * dt; this.by += this.vy * dt;
+    this.pitch = clamp(this.pitch + this.pitchRate * dt, -0.75, 0.75); this.roll = clamp(this.roll + this.rollRate * dt, -0.6, 0.6);
+    // sol sous la caisse : filet de sécurité si une butée est dépassée (atterrissage violent)
+    const floor = height(this.x, this.z) - this.sink - 0.14;
+    if (this.by < floor) { this.by = floor; if (this.vy < 0) this.vy *= -0.15; }
+    // --- collisions : trois cercles (avant, centre, arrière) contre troncs et rochers
     for (const off of [1.35, 0, -1.3]) {
       const px = this.x + fx * off, pz = this.z + fz * off;
       colliders.query(px, pz, (c) => {
-        const dx = px - c.x, dz = pz - c.z, d = Math.hypot(dx, dz), min = c.r + 1.0;
+        const dx = px - c.x, dz = pz - c.z, d = Math.hypot(dx, dz), min = c.r + 0.95;
         if (d < min && d > 1e-4) {
           const nx = dx / d, nz = dz / d; this.x += nx * (min - d); this.z += nz * (min - d);
           const vn = this.vx * nx + this.vz * nz;
-          if (vn < 0) { this.vx -= 1.3 * vn * nx; this.vz -= 1.3 * vn * nz; this.vx *= 0.9; this.vz *= 0.9; this.hit = Math.max(this.hit || 0, -vn); }
+          if (vn < 0) {
+            this.vx -= 1.25 * vn * nx; this.vz -= 1.25 * vn * nz; this.vx *= 0.92; this.vz *= 0.92; this.hit = Math.max(this.hit || 0, -vn);
+            this.yawRate += clamp(off * (nx * rx + nz * rz) * -vn * 0.35, -1.8, 1.8); // le choc fait pivoter la voiture
+            this.pitchRate -= Math.min(0.6, -vn * 0.03) * Math.sign(off || 1);
+          }
         }
       });
     }
     // frontière : au-delà de la zone libre, une poussée douce vers le centre
     const r = Math.hypot(this.x, this.z), lim = R_OPEN + 40;
-    if (r > lim) { const k = (r - lim) * 3 * dt, nx = this.x / r, nz = this.z / r; this.vx -= nx * k * 8; this.vz -= nz * k * 8; this.x -= nx * (r - lim) * 0.5 * dt * 10; this.z -= nz * (r - lim) * 0.5 * dt * 10; }
-    this.speed = vl;
-    // vertical : suit le sol, décolle sur une crête, retombe
-    const g = height(this.x, this.z);
-    if (this.grounded) {
-      const yFree = this.y + this.vy * dt - 0.5 * G * dt * dt;
-      if (yFree > g + 0.06) { this.grounded = false; this.vy -= G * dt; this.y = yFree; }
-      else { this.vy = (g - this.y) / dt; this.y = g; }
-    } else {
-      this.vy -= G * dt; this.y += this.vy * dt;
-      if (this.y <= g) { this.landing = Math.min(1, Math.max(0, -this.vy - 2) / 9); this.y = g; this.vy = 0; this.grounded = true; this.bounceV -= this.landing * 3; }
-    }
+    if (r > lim) { const k = (r - lim) * 3 * dt, nx = this.x / r, nz = this.z / r; this.vx -= nx * k * 8; this.vz -= nz * k * 8; }
+    // --- état lu par le reste du jeu
+    this.speed = this.vx * fx + this.vz * fz; this.slip = Math.max(Math.abs(this.vx * rx + this.vz * rz) * 0.8, slipSum * 1.5);
+    const was = this.grounded; this.grounded = loaded >= 2;
+    if (!this.grounded) this.airTime += dt;
+    else { if (!was && this.airTime > 0.12) this.landing = clamp((-this.vyAir - 1.5) / 8, 0, 1); this.airTime = 0; }
+    if (!this.grounded) this.vyAir = this.vy;
+    this.y = this.grounded ? height(this.x, this.z) : this.by;
   }
 
-  // Assiette (tangage / roulis) et roues à partir de la hauteur du sol sous chaque roue.
+  // Pose le modèle : caisse selon pompage / tangage / roulis, chaque roue sur son sol dans la limite de son débattement.
   applyVisual(dt, inp) {
-    const m = this.model, fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), rx = fz, rz = -fx; // rx,rz = côté +x local
-    const hAt = (lx, lz) => height(this.x + fx * lz + rx * lx, this.z + fz * lz + rz * lx);
+    const m = this.model, soft = this.surf.type === 'sand' ? 0.07 : this.surf.type === 'mud' ? 0.05 : 0;
+    this.sink += (soft * Math.exp(-Math.abs(this.speed) / 7) - this.sink) * Math.min(1, dt * 2.5); // les roues s'enfoncent à basse vitesse
     this.gearbox(dt, inp);
-    const hF = (hAt(WX, WZ_F) + hAt(-WX, WZ_F)) / 2, hR = (hAt(WX, WZ_R) + hAt(-WX, WZ_R)) / 2;
-    const hL = (hAt(WX, WZ_F) + hAt(WX, WZ_R)) / 2, hRt = (hAt(-WX, WZ_F) + hAt(-WX, WZ_R)) / 2;
-    let pT = -Math.atan2(hF - hR, WZ_F - WZ_R), rT = Math.atan2(hL - hRt, 2 * WX);
-    // tangage dû à l'accélération / au freinage, roulis dû au braquage
-    pT += (inp.throttle > 0.1 ? 0.012 : 0) - (this.braking ? 0.035 : 0);
-    rT += this.steer * Math.min(1, Math.abs(this.speed) / 25) * 0.07;
-    if (!this.grounded) { pT = -Math.atan2(this.vy, Math.max(8, Math.abs(this.speed))) * 0.6; rT = 0; }
-    const k = 1 - Math.exp(-(this.grounded ? 12 : 2.5) * dt);
-    this.pitch += (pT - this.pitch) * k; this.roll += (rT - this.roll) * k;
-    // rebond de suspension (ressort amorti)
-    this.bounceV += (-90 * this.bounce - 11 * this.bounceV) * dt; this.bounce += this.bounceV * dt;
-    const ymean = (hF + hR) / 2;
-    m.position.set(this.x, (this.grounded ? ymean : this.y) + this.bounce * 0.5, this.z);
-    m.rotation.order = 'YXZ'; m.rotation.set(this.pitch, this.yaw, this.roll);
-    this.spin += (this.speed / WHEEL_R) * dt;
-    for (const w of m.userData.wheels) {
-      w.spin.rotation.x = this.spin * w.dir;
-      if (w.front) w.pivot.rotation.y = this.steer;
-      const wy = hAt(w.x, w.z) - m.position.y; // hauteur du sol sous la roue, dans le repère de la voiture
-      w.pivot.position.y = this.grounded ? Math.max(0.27, Math.min(0.41, WHEEL_R + wy * 0.6)) : 0.27;
+    m.position.set(this.x, this.by, this.z);
+    m.rotation.order = 'YXZ'; m.rotation.set(-this.pitch, this.yaw, this.roll);
+    const vw = m.userData.wheels;
+    for (const w of this.w) {
+      const v = vw[w.i];
+      v.spin.rotation.x = w.spin * v.dir;
+      if (w.front) v.pivot.rotation.y = this.steer;
+      v.pivot.position.y = WHEEL_R - clamp(w.z, -BUMP - 0.01, DROOP);
     }
-    // feux de frein
     const { tailMat } = m.userData; tailMat.emissiveIntensity = this.braking ? 4.5 : 0.6 + 0.9 * (this.night || 0);
   }
 

@@ -43,8 +43,14 @@ export function height(x, z) {
   h += hill(x, z, 92, 72, 36, 11);
   h += hill(x, z, -40, -95, 28, 6);
   // lac : le sol est ramené vers une cuvette lisse sous le niveau d'eau
-  const lw = lakeW(x, z);
-  if (lw > 0) h += (WATER_Y - LAKE.depth * lw - h) * smooth(0, 0.55, lw);
+  // (large cuvette en pente douce jusqu'à la berge, puis fond sous l'eau : pas de falaise autour du lac)
+  const ld = Math.hypot(x - LAKE.x, z - LAKE.z) + (vnoise(x * 0.06 + 3, z * 0.06 + 8) - 0.5) * 9;
+  if (ld < LAKE.r + 60) {
+    const bowl = 1 - smooth(LAKE.r - 6, LAKE.r + 60, ld);
+    h += (WATER_Y + 0.6 + (h - WATER_Y) * 0.12 - h) * bowl * bowl * (3 - 2 * bowl);
+    const inside = 1 - smooth(LAKE.r * 0.3, LAKE.r + 8, ld);
+    h -= (LAKE.depth + 0.6) * inside;
+  }
   // désert : le relief s'aplanit puis prend des dunes (crêtes dissymétriques, vent d'ouest)
   const dw = desertW(x, z);
   if (dw > 0) {
