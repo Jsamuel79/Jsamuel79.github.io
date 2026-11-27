@@ -1,15 +1,19 @@
-// Entrées : clavier (flèches / WASD, Espace, R, T) et tactile (joystick à l'écran + boutons).
+// Entrées : clavier (flèches / WASD, Espace, R, T, C, H) et tactile (joystick à l'écran + boutons).
 export class Input {
   constructor() {
     this.keys = new Set(); this.touch = { x: 0, y: 0, hand: false };
-    this.onReset = () => {}; this.onTime = () => {};
+    this.onReset = () => {}; this.onTime = () => {}; this.onView = () => {}; this.onHorn = () => {};
     addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.code;
       // Le bouton du son, s'il a le focus clavier, garde son activation native (Espace, Entrée) : pas de dérapage.
       if ((k === 'Space' || k === 'Enter') && e.target.closest?.('button:not(.tb)')) return;
       if (['ArrowUp','ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(k)) e.preventDefault();
-      if (!e.repeat) { if (k === 'KeyR') this.onReset(); if (k === 'KeyT') this.onTime(); }
+      if (!e.repeat) {
+        if (k === 'KeyR') this.onReset(); if (k === 'KeyT') this.onTime();
+        const letter = e.key?.toLowerCase(); // lettre écrite sur la touche, quelle que soit la disposition
+        if (letter === 'c') this.onView(); else if (letter === 'h') this.onHorn();
+      }
       this.keys.add(k);
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -33,6 +37,8 @@ export class Input {
     bind(document.getElementById('btn-drift'), () => (this.touch.hand = true), () => (this.touch.hand = false));
     bind(document.getElementById('btn-reset'), () => this.onReset(), () => {});
     bind(document.getElementById('btn-time'), () => this.onTime(), () => {});
+    bind(document.getElementById('btn-view'), () => this.onView(), () => {});
+    bind(document.getElementById('btn-horn'), () => this.onHorn(), () => {});
   }
   read(out) {
     const k = this.keys, t = this.touch;

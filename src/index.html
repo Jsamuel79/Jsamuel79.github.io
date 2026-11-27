@@ -56,6 +56,14 @@
   #btn-drift { bottom: var(--pad-b); width: 80px; height: 80px; font-size: 13px; }
   #btn-reset { bottom: calc(var(--pad-b) + 94px); right: max(36px, calc(env(safe-area-inset-right) + 16px)); }
   #btn-time { bottom: calc(var(--pad-b) + 154px); right: max(36px, calc(env(safe-area-inset-right) + 16px)); }
+  #btn-horn { bottom: calc(var(--pad-b) + 214px); right: max(36px, calc(env(safe-area-inset-right) + 16px)); }
+  #btn-view { bottom: calc(var(--pad-b) + 274px); right: max(36px, calc(env(safe-area-inset-right) + 16px)); }
+  /* écran bas (téléphone couché) : klaxon et vue en seconde colonne, à gauche du bouton de dérapage */
+  @media (max-height: 520px) {
+    #btn-horn { bottom: calc(var(--pad-b) + 4px); right: max(116px, calc(env(safe-area-inset-right) + 96px)); }
+    #btn-view { bottom: calc(var(--pad-b) + 64px); right: max(116px, calc(env(safe-area-inset-right) + 96px)); }
+  }
+  body.lake-aboard #btn-horn, body.lake-aboard #btn-view { visibility: hidden; }
 
   @media (pointer: coarse) {
     #note { top: calc(var(--top) + 86px); }
@@ -98,6 +106,8 @@
   <span><kbd>Space</kbd> drift</span>
   <span><kbd>R</kbd> repair</span>
   <span><kbd>T</kbd> time of day</span>
+  <span><kbd>C</kbd> camera view</span>
+  <span><kbd>H</kbd> horn</span>
   <span class="needs-sound"><kbd>M</kbd> sound</span>
 </div>
 <div class="hud" id="credits">Built with three.js. CC0 assets: Poly Haven, Quaternius, Kenney, OpenGameArt, Wikimedia Commons</div>
@@ -109,6 +119,12 @@
   </button>
   <button class="tb" id="btn-time" type="button" aria-label="Change the time of day">
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/></svg>
+  </button>
+  <button class="tb" id="btn-horn" type="button" aria-label="Sound the horn">
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 10v4h3l9 5V5l-9 5zM18 9l3-1.5M18 12h3.5M18 15l3 1.5"/></svg>
+  </button>
+  <button class="tb" id="btn-view" type="button" aria-label="Change the camera view">
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8h4l2-2.5h6L17 8h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg>
   </button>
 </div>
 <div id="load" role="status"><p>Loading</p><div class="track"><div id="bar"></div></div></div>

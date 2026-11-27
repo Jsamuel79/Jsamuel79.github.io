@@ -89,8 +89,9 @@ function post(x, z, bottom, top, r) {
 }
 
 const HALF_POSTS = 0.8; // demi-écartement des poteaux (m) : près des bouts, pour ne pas cacher le texte au dos
-// Un panneau dans son repère (x vers la droite du lecteur, face avant vers +z), puis posé dans le monde.
-function signGeometry(sign, height, r) {
+// Un panneau dans son repère (x vers la droite du lecteur, face avant vers +z), puis posé dans le monde (placed = false : reste
+// dans son repère, pied à l'origine, pour le panneau renversable).
+function signGeometry(sign, height, r, placed = true) {
   const fx = Math.sin(sign.yaw), fz = Math.cos(sign.yaw), y = height(sign.x, sign.z), parts = [];
   for (const side of [-1, 1]) {
     const px = sign.x - fz * side * HALF_POSTS, pz = sign.z + fx * side * HALF_POSTS;
@@ -107,9 +108,18 @@ function signGeometry(sign, height, r) {
   });
   const geo = mergeGeometries(parts);
   for (const p of parts) p.dispose();
-  geo.rotateY(sign.yaw + Math.PI); geo.translate(sign.x, y, sign.z);
+  if (placed) { geo.rotateY(sign.yaw + Math.PI); geo.translate(sign.x, y, sign.z); }
   return geo;
 }
+
+// Le panneau du départ, renversable (physique des objets, props.js) : mêmes cotes que la géométrie ci-dessus.
+export const LOOSE_SIGN = {
+  mass: 28, size: [1.9, 2.12, 0.2], com: 1.2, shape: 'box', rate: 1.2,
+  spheres: [
+    ...[-0.8, 0.8].flatMap((x) => [0.2, 0.6, 1].map((y) => [x, y - 1.2, -0.05, 0.11])),
+    ...[1.28, 1.8].flatMap((y) => [-0.65, 0, 0.65].map((x) => [x, y - 1.2, 0, 0.22])),
+  ],
+};
 
 // Écarte un panneau des obstacles déjà posés (troncs, rochers, décor), en s'éloignant du chemin.
 function freeSpot(sign, colliders) {
@@ -176,14 +186,17 @@ export default {
     const { scene, terrain, colliders } = ctx, r = rng(5);
     const atlas = makeAtlas(Math.min(4, ctx.renderer.capabilities.getMaxAnisotropy()));
     const signs = signLayout(terrain.PATHS).map((s) => freeSpot(s, colliders));
-    const parts = signs.map((s) => signGeometry(s, terrain.height, r));
-    const geometry = mergeGeometries(parts);
-    for (const p of parts) p.dispose();
     const material = new THREE.MeshLambertMaterial({ map: atlas });
+    // le premier (au départ) se renverse si le module des objets est là ; les autres arrêtent la voiture
+    const loose = ctx.addProp ? 1 : 0;
+    const parts = signs.map((s, i) => signGeometry(s, terrain.height, r, i >= loose));
+    if (loose) ctx.addProp({ name: 'sign-start', def: LOOSE_SIGN, geometry: parts[0], material, x: signs[0].x, z: signs[0].z, yaw: signs[0].yaw + Math.PI });
+    const fixed = parts.slice(loose), geometry = mergeGeometries(fixed);
+    for (const p of fixed) p.dispose();
     const mesh = new THREE.Mesh(geometry, material); mesh.name = 'signs'; mesh.castShadow = true; mesh.receiveShadow = true;
     scene.add(mesh);
     // les deux poteaux arrêtent la voiture
-    signs.forEach((s, i) => { for (const side of [-1, 1]) colliders.add(s.x - Math.cos(s.yaw) * side * HALF_POSTS, s.z + Math.sin(s.yaw) * side * HALF_POSTS, 0.12, 'sign', i); });
+    signs.forEach((s, i) => { if (i >= loose) for (const side of [-1, 1]) colliders.add(s.x - Math.cos(s.yaw) * side * HALF_POSTS, s.z + Math.sin(s.yaw) * side * HALF_POSTS, 0.12, 'sign', i); });
     S = { mesh, atlas, signs, ui: makeCompass(destinations(terrain)), t: 1 };
   },
   update(dt, ctx) {

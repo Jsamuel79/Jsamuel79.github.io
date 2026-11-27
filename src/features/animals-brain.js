@@ -33,6 +33,16 @@ function steer(a, wx, wz, ahead, world) {
   return false;
 }
 
+export const HORN_RADIUS = 30; // m : portée du klaxon
+// Klaxon en (x, z) : l'animal proche s'écarte un court moment (la fuite de stepAnimal l'éloigne de la voiture). Vrai s'il réagit.
+export function scare(a, x, z, rand) {
+  const dx = a.x - x, dz = a.z - z;
+  if (dx * dx + dz * dz > HORN_RADIUS * HORN_RADIUS) return false;
+  a.state = 'flee'; a.aimT = 0;
+  a.fleeT = Math.max(a.fleeT, 0.9 + rand() * 0.7);
+  return true;
+}
+
 // car : { x, z, vx, vz, yaw } ; world : { free(x, z, radius) } ; rand : () => 0..1
 export function stepAnimal(a, dt, car, world, rand) {
   const s = a.spec, rx = a.x - car.x, rz = a.z - car.z, dist = Math.hypot(rx, rz) || 1e-3, v = Math.hypot(car.vx, car.vz);

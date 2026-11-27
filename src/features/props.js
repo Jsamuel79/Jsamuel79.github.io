@@ -100,6 +100,20 @@ export default {
     scene.add(group);
     const st = (state = { group, sets: Object.values(sets), items, pendingReset: false, shake: 0, frustum: new THREE.Frustum(), proj: new THREE.Matrix4(), sphere: new THREE.Sphere(new THREE.Vector3(), 1.5) });
     ctx.on('reset', () => { if (state === st) st.pendingReset = true; });
+    // Objet ajouté par un autre module (panneau du départ) : géométrie posée sur sa base (y = 0), def comme dans TYPES. Il se
+    // renverse et revient avec R comme les autres. Ajouté à la scène même, pour être compilé avec le module qui l'apporte.
+    ctx.addProp = ({ name, def, geometry, material, x, z, yaw }) => {
+      if (state !== st) return false;
+      const mesh = new THREE.InstancedMesh(geometry, material, 1);
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = name;
+      const set = { mesh, used: 1, changed: false }, body = makeBody(def);
+      settle(body, x, z, yaw, terrain);
+      const item = { type: name, body, set, index: 0, home: { x, z, yaw }, sound: 0, thud: 0 };
+      st.sets.push(set); items.push(item);
+      write(item); set.changed = false; mesh.computeBoundingSphere();
+      scene.add(mesh);
+      return true;
+    };
     // les autres modules (animaux) contournent les objets
     ctx.propBlocks = (x, z, r) => {
       for (let i = 0; i < items.length; i++) { const p = items[i].body.pos, dx = x - p.x, dz = z - p.z, m = r + 0.6; if (dx * dx + dz * dz < m * m) return true; }
@@ -178,8 +192,9 @@ export default {
   dispose(ctx) {
     const st = state; if (!st) return;
     state = null;
-    delete ctx.propBlocks;
+    delete ctx.propBlocks; delete ctx.addProp;
     ctx.scene.remove(st.group);
+    for (const { mesh } of st.sets) mesh.removeFromParent();
     for (const { mesh } of st.sets) { mesh.geometry.dispose(); mesh.material.map?.dispose(); mesh.material.normalMap?.dispose(); mesh.material.roughnessMap?.dispose(); mesh.material.metalnessMap?.dispose(); mesh.material.dispose(); mesh.dispose(); }
   },
 };

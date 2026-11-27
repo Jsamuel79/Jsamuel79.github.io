@@ -212,6 +212,11 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
           if (d < 2.6) { b.x += (ox / (d || 1)) * (2.6 - d) * Math.min(1, dt * 6); b.z += (oz / (d || 1)) * (2.6 - d) * Math.min(1, dt * 6); }
         }
       }
+      if (b.alarm > 0) { // klaxon : s'éloigne un moment de la rive d'où il vient
+        b.alarm -= dt;
+        const ox = b.x - b.ax, oz = b.z - b.az, d = Math.hypot(ox, oz) || 1;
+        dx += (ox / d) * 6; dz += (oz / d) * 6; want = Math.max(want, k.flee); turn = k.turn * 2.2; scared = true;
+      }
       // pas vers les hauts-fonds : on regarde devant soi
       if (geo.depth(b.x + Math.sin(b.yaw) * 2, b.z + Math.cos(b.yaw) * 2) < 0.45) { const cx = LAKE.x - b.x, cz = LAKE.z - b.z, l = Math.hypot(cx, cz) || 1; dx += (cx / l) * 5; dz += (cz / l) * 5; turn = Math.max(turn, k.turn * 1.8); b.retarget = 0; }
       let dy = Math.atan2(dx, dz) - b.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
@@ -243,7 +248,16 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
     }
     for (const k of Object.values(kinds)) for (const mesh of k.meshes) mesh.instanceMatrix.needsUpdate = true;
   }
+  // Bruit soudain en (x, z) : les oiseaux à moins de `radius` m s'en éloignent. Rend leur nombre.
+  function startle(x, z, radius) {
+    let n = 0;
+    for (const b of birds) {
+      if (Math.hypot(b.x - x, b.z - z) > radius) continue;
+      b.alarm = 2.5 + rnd() * 1.5; b.ax = x; b.az = z; b.call = Math.min(b.call, rnd() * 1.2); n++;
+    }
+    return n;
+  }
   function dispose() { for (const k of Object.values(kinds)) for (const mesh of k.meshes) { mesh.geometry.dispose(); mesh.dispose(); } material.dispose(); }
   update(0.001, 0, null, () => 0);
-  return { group, birds, update, dispose };
+  return { group, birds, update, startle, dispose };
 }

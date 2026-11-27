@@ -1,5 +1,5 @@
 // Son en WebAudio. Synthétisés : moteur quatre cylindres, roulement sur herbe et terre, vent, glisse, chocs sourds,
-// grillons la nuit, cygne, moulinet. Enregistrés (CC0, voir assets/PROVENANCE.md) : bruitages et ambiances, chargés seulement
+// grillons la nuit, cygne, moulinet, klaxon. Enregistrés (CC0, voir assets/PROVENANCE.md) : bruitages et ambiances, chargés seulement
 // après activation du son. Coupé par défaut ; l'AudioContext n'est créé qu'au premier geste qui l'active.
 // Les nœuds continus sont créés une fois (au plus une source par ambiance) ; les bruits brefs créent des nœuds qui
 // s'arrêtent et se débranchent d'eux-mêmes.
@@ -29,6 +29,7 @@ const SOUNDS = {
   swan: { synth: 'swan', level: 0.45 },
   bird: { files: ['bird_1', 'bird_2', 'bird_3'], level: 0.3 },
   animal: { files: ['animal_1', 'animal_2'], level: 0.4 },
+  horn: { synth: 'horn', level: 0.45, hold: 0.1 },
 };
 // Ambiances : fichier et niveau à 1.
 const AMBIENCES = {
@@ -180,6 +181,23 @@ export function seamless(ctx, source, fade = 1.5, trim = 0.08) {
       out[i] = raw[skip + i] * Math.sin(w) + raw[skip + n + i] * Math.cos(w);
     }
   }
+  return buf;
+}
+
+// Klaxon : deux trompes à la tierce (415 et 521 Hz), riches en harmoniques, attaque et chute brèves.
+export function makeHornBuffer(ctx) {
+  const sr = ctx.sampleRate, n = Math.floor(0.55 * sr);
+  const buf = ctx.createBuffer(1, n, sr), out = buf.getChannelData(0);
+  const partials = [1, 0.8, 0.65, 0.4, 0.3, 0.16, 0.1];
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr, env = Math.min(1, t / 0.015, (n - 1 - i) / (0.08 * sr));
+    let x = 0;
+    for (const f of [415, 521]) for (let k = 0; k < partials.length; k++) x += partials[k] * Math.sin(2 * Math.PI * f * (k + 1) * t);
+    out[i] = x * env;
+    peak = Math.max(peak, Math.abs(out[i]));
+  }
+  for (let i = 0; i < n; i++) out[i] *= 0.6 / (peak || 1);
   return buf;
 }
 
@@ -411,6 +429,8 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
   const swanBuffer = () => (swan ??= makeSwan(ctx, random(7)));
   let reelClicks = null;
   const reelBuffer = () => (reelClicks ??= makeReel(ctx, random(11)));
+  let horn = null;
+  const hornBuffer = () => (horn ??= makeHornBuffer(ctx));
   const preload = () => Promise.all(Object.values(SOUNDS).flatMap((s) => s.files ?? []).map(fetchSound));
 
   const effects = gain(1, master);
@@ -425,7 +445,7 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
     if (sound.hold !== undefined) for (const v of voices.values()) if (v.name === name && v.end - t > sound.hold) return false;
 
     let buffer;
-    if (sound.synth) buffer = sound.synth === 'swan' ? swanBuffer() : reelBuffer();
+    if (sound.synth) buffer = sound.synth === 'swan' ? swanBuffer() : sound.synth === 'horn' ? hornBuffer() : reelBuffer();
     else {
       let i = Math.floor(Math.random() * sound.files.length);
       if (sound.files.length > 1 && i === lastVariant.get(name)) i = (i + 1) % sound.files.length;

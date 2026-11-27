@@ -25,8 +25,14 @@
 //   state { carActive, cameraOverride, focus }  prise de main : voiture garée, caméra et centre des ombres au module
 //   rawInp                                  commandes du joueur, même quand la voiture est garée
 //   dust                                    particules : dust.spawn(time, x, y, z, vx, vy, vz, vie, taille)
-//   on(evt, fn), emit(evt, data)            événements : 'impact' { strength, x, z }, 'landing' { strength }, 'reset', 'tier' { index }
+//   on(evt, fn), emit(evt, data)            événements : 'impact' { strength, x, z }, 'landing' { strength }, 'reset', 'tier' { index },
+//                                           'horn' { x, z } (klaxon)
+//   placeCamera(dt, camYaw, position, visée) posé par view.js, appelé par main.js quand aucun module ne tient la caméra
+//   addProp({ name, def, geometry, material, x, z, yaw })  posé par props.js : objet renversable apporté par un autre module
 import water from './water.js';
+import ford from './ford.js';
+import view from './view.js';
+import horn from './horn.js';
 import damage from './damage.js';
 import lake from './lake.js';
 import desert from './desert.js';
@@ -35,7 +41,7 @@ import props from './props.js';
 import guide from './guide.js';
 
 // Les objets à bousculer viennent avant le lac et le désert : ils sont près du départ (et avant les animaux, qui les contournent).
-const MODULES = [water, damage, props, lake, desert, animals, guide];
+const MODULES = [water, ford, view, horn, damage, props, lake, desert, animals, guide];
 const active = [];
 
 // Module arrivé après le démarrage : ses objets ne s'affichent qu'une fois compilés, et jamais avant sa première mise à jour.

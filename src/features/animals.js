@@ -2,7 +2,7 @@
 // Ils broutent, marchent, s'arrêtent et s'écartent de la voiture, qui ne les atteint jamais (voir animals-brain.js).
 import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { createAnimal, stepAnimal, keepClear } from './animals-brain.js';
+import { createAnimal, stepAnimal, keepClear, scare } from './animals-brain.js';
 import { COATS, coatIndex, sizeFor, useFar } from './animals-coats.js';
 import { SMALL_SPECIES, prepareSmall, disposeSmall, makeSmallAnimal } from './animals-models.js';
 import { makeBirds } from './animals-birds.js';
@@ -152,6 +152,17 @@ export default {
     const birds = makeBirds(FLOCKS, terrain.height);
     scene.add(group, birds.mesh);
     state = { group, list, birds, world, gltfs, coats, small, frustum: new THREE.Frustum(), proj: new THREE.Matrix4(), sphere: new THREE.Sphere(new THREE.Vector3(), 2.2), right: new THREE.Vector3(), soundT: 0, callT: 6, birdT: 3, quiet: 0 };
+    const st = state;
+    ctx.on('horn', ({ x, z }) => { // klaxon : ils s'écartent, et le plus proche se fait entendre
+      if (state !== st) return;
+      let nearest = null, best = 40;
+      for (const o of st.list) {
+        if (!o.on || !scare(o.a, x, z, Math.random)) continue;
+        const d = Math.hypot(o.a.x - x, o.a.z - z);
+        if (d < best && VOICE[o.a.species]) { best = d; nearest = o.a; }
+      }
+      if (nearest) call(ctx, st, nearest, 0.9);
+    });
   },
 
   update(dt, ctx) {

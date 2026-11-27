@@ -405,6 +405,7 @@ export default {
       else if (e.code === 'KeyF') pressFish(ctx);
     };
     addEventListener('keydown', S.onKey);
+    ctx.on('horn', ({ x, z }) => { S?.birds.startle(x, z, 45); }); // klaxon : canards et cygnes s'éloignent
     ctx.on('reset', () => { // R : à terre, barque au ponton
       if (!S) return;
       if (S.trip) { S.trip = null; S.ui.fade(0); ctx.state.carActive = true; }

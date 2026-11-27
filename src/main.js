@@ -301,7 +301,9 @@ function frame(now) {
   camY += (wantY - camY) * (1 - Math.exp(-6 * dt)); camY = Math.max(camY, height(camPos.x, camPos.z) + 1.0);
   if (!ctx.state.cameraOverride) {
     camera.position.set(camPos.x, camY, camPos.z);
-    camera.lookAt(car.x + Math.sin(camYaw) * 2.5, car.y + 1.1, car.z + Math.cos(camYaw) * 2.5);
+    tmpV2.set(car.x + Math.sin(camYaw) * 2.5, car.y + 1.1, car.z + Math.cos(camYaw) * 2.5);
+    ctx.placeCamera?.(dt, camYaw, camera.position, tmpV2); // autres vues (features/view.js) : déplacent la caméra et la visée
+    camera.lookAt(tmpV2);
   }
   if (VIEW) { // vues de contrôle pour les captures : ?view=angle,distance,hauteur[,visée] (angle en degrés autour de la voiture, visée = mètres au-dessus de la voiture)
     const an = car.yaw + (VIEW[0] * Math.PI) / 180;
