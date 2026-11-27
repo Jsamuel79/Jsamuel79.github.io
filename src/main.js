@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from './sky.js';
-import { makeHeightTexture, makeTerrain, makeTrees, makeTreeCasters, updateTreeCasters, makeRocks, makeGrass, makeMountains, loadGroundTextures } from './world.js';
+import { makeHeightTexture, makeTerrain, Forest, makeRocks, makeGrass, makeMountains, loadGroundTextures } from './world.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -25,9 +25,9 @@ const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 
 // ---------------------------------------------------------------- Niveaux de qualité
 const TIERS = [
-  { name: 'high', post: -1, dpr: Math.min(window.devicePixelRatio || 1, 1.75), shadow: 2048, grass: 88000, trees: 1400, dust: 1400, flies: 500, oct: 4, aa: true },
-  { name: 'medium', post: -1, dpr: Math.min(window.devicePixelRatio || 1, 1.25), shadow: 1024, grass: 55000, trees: 900, dust: 800, flies: 300, oct: 3, aa: false },
-  { name: 'low', post: -1, dpr: 1, shadow: 0, grass: 24000, trees: 450, dust: 400, flies: 150, oct: 2, aa: false },
+  { name: 'high', post: -1, dpr: Math.min(window.devicePixelRatio || 1, 1.75), shadow: 1536, grass: 62000, trees: 1400, hill: 3200, near: 120, lod: 33, dust: 1400, flies: 500, oct: 4, aa: true },
+  { name: 'medium', post: -1, dpr: Math.min(window.devicePixelRatio || 1, 1.25), shadow: 1024, grass: 55000, trees: 900, hill: 2600, near: 100, lod: 34, dust: 800, flies: 300, oct: 3, aa: false },
+  { name: 'low', post: -1, dpr: 1, shadow: 0, grass: 24000, trees: 450, hill: 1600, near: 60, lod: 26, dust: 400, flies: 150, oct: 2, aa: false },
 ];
 let tierIndex = params.has('tier') ? Math.max(0, Math.min(2, +params.get('tier'))) : (navigator.connection?.saveData || (navigator.deviceMemory && navigator.deviceMemory < 4)) ? 2 : coarse ? 1 : 0;
 if (params.has('msaa')) TIERS.forEach((t) => { if (t.post >= 0) t.post = +params.get('msaa'); }); // essais : ?msaa=0|2|4, ?no=bloom
@@ -92,14 +92,14 @@ function updateCarEnv(day) {
 }
 
 // ---------------------------------------------------------------- Monde (généré par étapes, avec barre de chargement)
-let heightTex, terrain, trees, casters, rocks, grass, car, dust, flies, input, mountains, groundTex;
+let heightTex, terrain, forest, rocks, grass, car, dust, flies, input, mountains, groundTex;
 const bar = $('bar');
 async function load() {
   const step = async (p, fn) => { fn(); bar.style.transform = `scaleX(${p})`; await nextFrame(); };
   await step(0.15, () => { heightTex = makeHeightTexture(); });
   groundTex = await loadGroundTextures(ASSETS, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
   await step(0.4, () => { terrain = makeTerrain(tierIndex === 2 ? 160 : 220, groundTex); scene.add(terrain); mountains = makeMountains(); scene.add(mountains); });
-  await step(0.55, () => { trees = makeTrees(TIERS[0].trees); trees.userData.max = trees.count; trees.count = Math.min(trees.count, tier.trees); colliders.treeLimit = trees.count; scene.add(trees); casters = makeTreeCasters(trees); scene.add(casters); rocks = makeRocks(90, (p) => gltfLoader.loadAsync(ASSETS + p)); scene.add(rocks); });
+  await step(0.55, () => { forest = new Forest({ renderer, count: TIERS[0].trees, hillCount: TIERS[0].hill, hillSteps: [TIERS[2].hill, TIERS[1].hill, TIERS[0].hill], nearMax: TIERS[0].near, a2c: renderer.getContextAttributes().antialias, anisotropy: Math.min(4, renderer.capabilities.getMaxAnisotropy()) }); scene.add(forest.group); rocks = makeRocks(90, (p) => gltfLoader.loadAsync(ASSETS + p)); scene.add(rocks); });
   await step(0.7, () => { grass = makeGrass(TIERS[0].grass, heightTex, groundTex); scene.add(grass); });
   const carModel = await loadCarModel(ASSETS + 'car/car.glb');
   await step(0.85, () => { car = new Car(carModel); scene.add(car.model); for (const m of Object.values(carModel.userData.mats)) m.userData.env0 = m.envMapIntensity; dust = new Dust(TIERS[0].dust); scene.add(dust.points); flies = new Fireflies(TIERS[0].flies, heightTex); scene.add(flies.points); });
@@ -127,7 +127,7 @@ function applyTier() {
   sunLight.castShadow = tier.shadow > 0;
   if (tier.shadow > 0 && sunLight.shadow.mapSize.x !== tier.shadow) { sunLight.shadow.mapSize.set(tier.shadow, tier.shadow); if (sunLight.shadow.map) { sunLight.shadow.map.dispose(); sunLight.shadow.map = null; } }
   grass.geometry.instanceCount = tier.grass;
-  trees.count = Math.min(trees.userData.max, tier.trees); colliders.treeLimit = trees.count;
+  forest.setTier(tier.trees, tier.hill, tier.near, tier.lod); colliders.treeLimit = forest.trees.count; treeT = 1;
   flies.points.geometry.setDrawRange(0, tier.flies); dust.points.geometry.setDrawRange(0, tier.dust);
   sky.uniforms.uOct.value = tier.oct;
   ctx.tier = tier; ctx.tierIndex = tierIndex; ctx.emit('tier', { index: tierIndex });
@@ -142,13 +142,26 @@ function resize() {
   dust.uniforms.uScale.value = scale; flies.uniforms.uScale.value = scale;
 }
 addEventListener('resize', () => { if (car) resize(); });
-let ema = 16.7, slowT = 0, fastT = 0;
+// La qualité baisse quand les images traînent (> 22 ms en moyenne glissante pendant 1,5 s) et remonte quand elles tiennent la
+// cadence de l'écran (< 17,6 ms, soit 60 Hz et plus) pendant upWait secondes. Une remontée qui ne tient pas (rechute dans les
+// 12 s) double l'attente avant la suivante : pas de va-et-vient. Les premières secondes (chargement, compilation des shaders)
+// et celles qui suivent un changement ne comptent pas. Le niveau ne dépasse jamais celui choisi au démarrage.
+const tierBest = tierIndex;
+let ema = 16.7, slowT = 0, fastT = 0, warm = 0, upWait = 8, lastUp = -1e9;
 function adapt(dtMs, dt) {
   if (params.has('noadapt')) return;
+  if ((warm += dt) < 4) { ema = 16.7; return; }
   ema += (dtMs - ema) * 0.08;
-  if (ema > 22) { slowT += dt; fastT = 0; } else if (ema < 12.5) { fastT += dt; slowT = 0; } else { slowT = fastT = 0; }
-  if (slowT > 1.5) { slowT = 0; if (resScale > 0.62) resScale = Math.max(0.6, resScale - 0.1); else if (tierIndex < 2) tierIndex++; else return; applyTier(); ema = 16.7; }
-  else if (fastT > 6 && resScale < 1) { fastT = 0; resScale = Math.min(1, resScale + 0.1); applyTier(); }
+  if (ema > 22) { slowT += dt; fastT = 0; } else if (ema < 17.6) { fastT += dt; slowT = 0; } else { slowT = fastT = 0; }
+  if (slowT > 1.5) {
+    slowT = 0; if (simTime - lastUp < 12) upWait = Math.min(120, upWait * 2);
+    if (resScale > 0.72) resScale = Math.max(0.7, resScale - 0.1); else if (tierIndex < 2) { tierIndex++; resScale = 0.9; } else if (resScale > 0.62) resScale = 0.6; else return;
+    applyTier(); ema = 16.7; warm = 2.5;
+  } else if (fastT > upWait && (resScale < 1 || tierIndex > tierBest)) {
+    fastT = 0; lastUp = simTime;
+    if (resScale < 1) resScale = Math.min(1, resScale + 0.1); else { tierIndex--; resScale = 0.8; }
+    applyTier(); ema = 16.7; warm = 2.5;
+  }
 }
 
 // ---------------------------------------------------------------- Post-traitement
@@ -177,7 +190,12 @@ let rateIndex = 0;
 function setupHud() {
   hudSpeed = $('speed'); hudTime = $('time');
   if (reduced) $('note').hidden = false;
-  input.onReset = () => { car.reset(); ctx.emit('reset'); };
+  // R : répare (les modules écoutent 'reset') et redresse la voiture sur place ; retour au départ seulement si elle est dans l'eau ou hors de la carte
+  input.onReset = () => {
+    const r = Math.hypot(car.x, car.z), lost = !(r < terrainApi.R_OPEN + 38) || terrainApi.biome(car.x, car.z, {}).water > 0.05;
+    if (lost) car.reset(); else car.reset(car.x, car.z, car.yaw);
+    ctx.emit('reset');
+  };
   input.onTime = () => { if (reduced) hour = (hour + 3) % 24; else rateIndex = (rateIndex + 1) % RATES.length; };
   setTimeout(() => $('hint').classList.add('off'), 14000);
 }
@@ -186,7 +204,7 @@ const fmtTime = (h) => { const hh = Math.floor(h) % 24, mm = Math.floor((h % 1) 
 // ---------------------------------------------------------------- Boucle
 let hour = reduced ? 17.4 : 7.0; const DAY = 180; // secondes réelles pour 24 h
 const VIEW = params.has('view') ? params.get('view').split(',').map(Number) : null;
-const tmpC = new THREE.Color(), sunDir = new THREE.Vector3(), tmpV = new THREE.Vector3(), camPos = new THREE.Vector3(), inp = { throttle: 0, brake: 0, steer: 0, hand: false };
+const tmpC = new THREE.Color(), sunDir = new THREE.Vector3(), tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), camPos = new THREE.Vector3(), inp = { throttle: 0, brake: 0, steer: 0, hand: false };
 let camYaw = 2.2, camY = 5, simTime = 0, running = false, last = 0, raf = 0;
 const stats = { frames: 0, ms: 0, worst: 0, cpu: 0 };
 const gpu = { ext: null, q: [], samples: [] };
@@ -262,7 +280,7 @@ function frame(now) {
   car.model.userData.headMat.emissiveIntensity = 0.25 + 5 * night;
   { const gl = car.model.userData.glow, b = car.braking ? 0.75 : 0.22 * night; for (const s of gl.head) { s.material.opacity = 0.85 * night; s.visible = night > 0.03; } for (const s of gl.tail) { s.material.opacity = b; s.visible = b > 0.02; } }
   updateCarEnv(day);
-  treeT += dt; if (treeT > 0.35) { treeT = 0; updateTreeCasters(casters, trees, focus.x, focus.z); }
+  
   // ciel et environnement
   if ((envTimer += dt) > (reduced ? 4 : 1.2)) { envTimer = 0; updateEnv(); }
 
@@ -283,6 +301,10 @@ function frame(now) {
   const fov = VIEW ? 38 : 60 + (reduced ? 0 : Math.min(sp / 46, 1) * 9);
   if (Math.abs(fov - camera.fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
+  // forêt : niveaux de détail autour de la caméra, ombres autour du centre d'intérêt, feuillage effacé entre la caméra et la voiture
+  treeT += dt; if (treeT > 0.2) { treeT = 0; forest.update(camera.position, focus.x, focus.z); }
+  camera.updateMatrixWorld(); tmpV2.set(car.x, car.y + 0.8, car.z).applyMatrix4(camera.matrixWorldInverse);
+  if (ctx.state.cameraOverride || tmpV2.lengthSq() > 900) tmpV2.set(0, 0, 0.01); forest.shared.uCarV.value.copy(tmpV2);
   // herbe, particules
   const gu = grass.material.uniforms;
   gu.uCenter.value.set(focus.x * 0.5 + camera.position.x * 0.5, focus.z * 0.5 + camera.position.z * 0.5); gu.uTime.value = simTime; gu.uSway.value = reduced ? 0 : 0.35;
@@ -290,6 +312,9 @@ function frame(now) {
   gu.uSunDir.value.copy(tmpV); gu.uSunCol.value.copy(sunLight.color).multiplyScalar(sunLight.intensity / Math.PI); // même éclairage que le sol (Lambert)
   // ambiance du sol = hémisphère + ciel de scene.environment (le sol Lambert reçoit les deux)
   gu.uAmb.value.copy(hemi.color).multiplyScalar(hemi.intensity / Math.PI).add(tmpC.copy(sky.zenith).lerp(sky.horizon, 0.5).multiplyScalar(scene.environmentIntensity * 0.9));
+  { const fs = forest.shared; fs.uSunDir.value.copy(tmpV); fs.uSunCol.value.copy(gu.uSunCol.value); fs.uAmb.value.copy(gu.uAmb.value); fs.uFog.value.copy(scene.fog.color); fs.uFogD.value = scene.fog.density;
+    fs.uHeadCol.value.copy(headL[0].color).multiplyScalar(headL[0].intensity / Math.PI);
+    headL.forEach((l, i) => { fs.uHeadPos.value[i].copy(l.position); fs.uHeadDir.value[i].copy(l.target.position).sub(l.position).normalize(); }); }
   const mu = mountains.userData.uniforms; mu.uHaze.value.copy(sky.horizon); mu.uLight.value.copy(sunLight.color).multiplyScalar(sunLight.intensity * 0.3).add(gu.uAmb.value); gu.uFog.value.copy(scene.fog.color); gu.uFogD.value = scene.fog.density;
   dust.uniforms.uTime.value = simTime;
   dust.uniforms.uCol.value.fromArray(car.surf.dust).multiplyScalar(lerp(0.1, 1, smooth(-0.05, 0.35, e))).lerp(sky.sunColor, 0.08 * day);
@@ -336,7 +361,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { sto
 load().then(() => {
   resize(); if (params.has('bench')) gpuInit();
   const no = (params.get('no') || '').split(',');
-  if (no.includes('grass')) grass.visible = false; if (no.includes('trees')) { trees.visible = false; rocks.visible = false; }
+  if (no.includes('grass')) grass.visible = false; if (no.includes('trees')) { forest.group.visible = false; rocks.visible = false; }
   if (no.includes('shadow')) sunLight.castShadow = false; if (no.includes('dust')) { dust.points.visible = false; }
   if (no.includes('car')) car.model.visible = false;
   if (no.includes('terrain')) terrain.visible = false; if (no.includes('sky')) sky.mesh.visible = false;

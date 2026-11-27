@@ -35,8 +35,8 @@
   #hint.off { opacity: 0; }
   #hint span { white-space: nowrap; }
   #hint kbd { font: inherit; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-right: 3px; }
-  #credits { right: var(--right); bottom: var(--bottom); font-size: 11px; color: var(--text-2); opacity: .75; }
-  @media (max-width: 1279px) {
+  #credits { right: var(--right); bottom: var(--bottom); max-width: 240px; text-align: right; font-size: 11px; color: var(--text-2); opacity: .75; }
+  @media (max-width: 1699px) {
     #hint { bottom: calc(var(--bottom) + 64px); }
   }
 
@@ -58,6 +58,7 @@
   #btn-time { bottom: calc(var(--pad-b) + 154px); right: max(36px, calc(env(safe-area-inset-right) + 16px)); }
 
   @media (pointer: coarse) {
+    #note { top: calc(var(--top) + 86px); }
     #touch { display: block; }
     #hint, #credits { display: none; }
     #speedbox { left: 50%; bottom: auto; top: var(--top); transform: translateX(-50%); }
@@ -90,7 +91,7 @@
 <div class="hud" id="hint">
   <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows to drive</span>
   <span><kbd>Space</kbd> drift</span>
-  <span><kbd>R</kbd> reset</span>
+  <span><kbd>R</kbd> repair</span>
   <span><kbd>T</kbd> time of day</span>
   <span class="needs-sound"><kbd>M</kbd> sound</span>
 </div>
@@ -98,7 +99,7 @@
 <div id="touch">
   <div id="pad" role="application" aria-label="Driving stick"><div id="knob"></div></div>
   <button class="tb" id="btn-drift" type="button">Drift</button>
-  <button class="tb" id="btn-reset" type="button" aria-label="Reset the car">
+  <button class="tb" id="btn-reset" type="button" aria-label="Repair the car">
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12a7 7 0 1 0 2.2-5.1M7 3v4h4"/></svg>
   </button>
   <button class="tb" id="btn-time" type="button" aria-label="Change the time of day">

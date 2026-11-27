@@ -243,7 +243,7 @@ export class Car {
     this.speed = this.vx * fx + this.vz * fz; this.slip = Math.max(Math.abs(this.vx * rx + this.vz * rz) * 0.8, slipSum * 1.5);
     const was = this.grounded; this.grounded = loaded >= 2;
     if (!this.grounded) this.airTime += dt;
-    else { if (!was && this.airTime > 0.12) this.landing = clamp((-this.vyAir - 1.5) / 8, 0, 1); this.airTime = 0; }
+    else { if (!was) this.landing = this.airTime > 0.12 ? clamp((-this.vyAir - 1.5) / 8, 0, 1) : 0; this.airTime = 0; } // un petit décollement remet la réception à zéro (sinon l'ancienne était rejouée)
     if (!this.grounded) this.vyAir = this.vy;
     this.y = this.grounded ? height(this.x, this.z) : this.by;
   }

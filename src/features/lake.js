@@ -1,8 +1,12 @@
 // Lac : ponton et barque à rames (E pour embarquer / débarquer), pêche sans violence (F), canards, cygnes, nénuphars, roseaux.
-// Règles pures dans lake-logic.js ; décor, oiseaux, canne et interface dans les autres lake-*.js.
+// Règles pures dans lake-logic.js ; le reste dans les autres lake-*.js (décor, oiseaux, canne, interface, rameur, sillage et flottaison,
+// nuit). Débarquer, d'où que ce soit, ramène barque et voiture au ponton avec un court fondu. Tests : node --test src/features/lake*.test.js
 import * as THREE from 'three';
 import { waveHeight } from './water.js';
-import { makeGeography, makeBoat, resetBoat, stepBoat, canBoard, canStepAshore, makeFishing, pierNearest, PIER, BOAT, STILL_SPEED, TIMES } from './lake-logic.js';
+import { makeGeography, makeBoat, resetBoat, stepBoat, canBoard, nearPier, parkingSpot, makeFade, makeFishing, shownLength, pierNearest, PIER, BOAT, STILL_SPEED, TIMES } from './lake-logic.js';
+import { makeRower, SEAT } from './lake-rower.js';
+import { makeWake, makeWaterline, waterlineOutline } from './lake-wake.js';
+import { makeNight } from './lake-night.js';
 import { makeBirds } from './lake-birds.js';
 import { makePier, pierColliders, makeReeds, makePads, makeRipples } from './lake-scenery.js';
 import { makeTackle } from './lake-tackle.js';
@@ -19,9 +23,26 @@ let S = null; // état du module
 function buildBoat(hull, oar, keep) {
   const group = new THREE.Group(); group.name = 'lake-boat'; group.rotation.order = 'YXZ';
   const body = hull.scene; group.add(body);
-  // bois verni : coque brune, intérieur plus clair (les teintes d'origine sont très pâles)
-  body.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.material.color.set(o.name.endsWith('_2') ? '#a8744a' : '#7c4a2a'); o.material.roughness = 0.6; } });
-  oar.scene.traverse((o) => { if (o.isMesh) o.material.color.set('#9c6e44'); });
+  // bois verni : coque brune, intérieur plus clair. Les modèles sont « unlit » (plats, sans ombre) : on les rend éclairés.
+  const varnish = (o, color, roughness) => { const old = o.material; o.material = keep(new THREE.MeshStandardMaterial({ color, roughness, side: old.side })); old.dispose(); };
+  const hullMats = [], hullGeos = [];
+  // sous la flottaison, le bois est sombre et verdi : la coque s'enfonce dans l'eau au lieu d'avoir l'air posée dessus
+  const wet = (material) => {
+    material.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace('void main() {', 'varying float vHullY;\nvoid main() {\n  vHullY = position.y;');
+      shader.fragmentShader = shader.fragmentShader.replace('void main() {', 'varying float vHullY;\nvoid main() {')
+        .replace('#include <color_fragment>', `#include <color_fragment>\n  diffuseColor.rgb *= mix(vec3(0.07, 0.13, 0.13), vec3(1.0), smoothstep(${(BOAT.draft - 0.005).toFixed(3)}, ${(BOAT.draft + 0.025).toFixed(3)}, vHullY));`);
+    };
+  };
+  body.updateMatrixWorld(true);
+  body.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true; varnish(o, o.name.endsWith('_2') ? '#b07d4f' : '#8a5330', 0.6);
+    wet(o.material);
+    hullMats.push(o.material); hullGeos.push(keep(o.geometry.clone().applyMatrix4(o.matrixWorld)));
+  });
+  let oarMat = null;
+  oar.scene.traverse((o) => { if (o.isMesh) { if (!oarMat) { varnish(o, '#b0825a', 0.7); oarMat = o.material; } else o.material = oarMat; } });
   const wood = keep(new THREE.MeshStandardMaterial({ color: '#7a5230', roughness: 0.75 })), iron = keep(new THREE.MeshStandardMaterial({ color: '#2b2d30', roughness: 0.45, metalness: 0.7 }));
   const add = (g, m, x, y, z) => { const mesh = new THREE.Mesh(keep(g), m); mesh.position.set(x, y, z); mesh.castShadow = true; group.add(mesh); return mesh; };
   add(new THREE.BoxGeometry(0.56, 0.035, 0.2), wood, 0, 0.43, -0.55); // bancs
@@ -40,16 +61,24 @@ function buildBoat(hull, oar, keep) {
     const roll = new THREE.Group(); roll.position.z = 0.5; roll.add(blade); pivot.add(roll); group.add(pivot);
     return { side, pivot, roll };
   });
-  return { group, oars };
+  return { group, oars, materials: [...hullMats, oarMat, wood], hullGeos };
 }
+const GRIP = 0.34; // du tolet à la poignée
 function animateOars(dt) {
-  const { boat, boatView } = S;
+  const { boat, boatView } = S, rowing = S.aboard && S.fishing.state === 'idle';
   for (const o of boatView.oars) {
-    const drive = S.aboard ? (o.side > 0 ? boat.driveL : boat.driveR) : 0;
-    const k = S.aboard ? smooth(0.02, 0.4, boat.effort) * Math.min(1, Math.abs(drive) * 1.4) : 0;
+    if (!S.aboard) { // personne à bord : rames rentrées, posées à plat sur les bancs
+      o.pivot.position.set(o.side * 0.17, 0.485, -0.5); o.pivot.rotation.set(0, 0, 0, 'YXZ'); o.roll.rotation.z = 0;
+      o.sweep = o.dip = undefined; o.lift = 0;
+      continue;
+    }
+    o.pivot.position.set(o.side * 0.46, 0.62, 0.05);
+    const drive = rowing ? (o.side > 0 ? boat.driveL : boat.driveR) : 0;
+    const k = rowing ? smooth(0.02, 0.4, boat.effort) * Math.min(1, Math.abs(drive) * 1.4) : 0;
     const dir = Math.sign(drive) || 1, inWater = Math.max(0, Math.sin(boat.phase));
-    const sweep = lerp(S.aboard ? -0.35 : -1.5, 0.55 * Math.cos(boat.phase) * dir, k);
-    const dip = lerp(S.aboard ? 0.1 : 0.06, inWater > 0 ? 0.1 + 0.27 * Math.min(1, inWater * 2.2) : 0.1 - 0.06 * Math.min(1, -Math.sin(boat.phase) * 2), k);
+    // en pêchant, les rames traînent le long de la coque : le rameur a les mains prises
+    const sweep = lerp(rowing ? -0.35 : -1.35, 0.55 * Math.cos(boat.phase) * dir, k);
+    const dip = lerp(rowing ? 0.1 : 0.07, inWater > 0 ? 0.1 + 0.27 * Math.min(1, inWater * 2.2) : 0.1 - 0.06 * Math.min(1, -Math.sin(boat.phase) * 2), k);
     const ease = 1 - Math.exp(-14 * dt);
     o.sweep = o.sweep === undefined ? sweep : o.sweep + (sweep - o.sweep) * ease;
     o.dip = o.dip === undefined ? dip : o.dip + (dip - o.dip) * ease;
@@ -60,6 +89,38 @@ function animateOars(dt) {
     o.pivot.rotation.x = lerp(o.dip, -0.16, o.lift);
     o.roll.rotation.z = (Math.PI / 2) * k * smooth(0, 0.3, inWater); // pale à la verticale pendant la passe, à plat au retour
   }
+}
+// Rameur et canne : ses mains tiennent les rames, la canne ou le poisson ; il se tourne sur son banc pour pêcher.
+const _hands = [new THREE.Vector3(), new THREE.Vector3()], _up = new THREE.Vector3(0, 1, 0);
+const FISH_HOLD = new THREE.Vector3(0, 1.0, 0.08); // où le poisson est présenté, dans le repère de la barque
+function animateRower(dt, ctx) {
+  const { rower, boatView, tackle, fishing: f } = S, rod = tackle.rod;
+  rower.group.visible = S.aboard;
+  const stow = () => { rod.position.set(-0.28, 0.485, -1.05); rod.rotation.set(Math.PI / 2, 0.11, 0, 'YXZ'); tackle.bend(0); };
+  if (!S.aboard) { stow(); return; }
+  const [a, b] = _hands;
+  if (f.state === 'casting' || f.state === 'waiting' || f.state === 'bite' || f.state === 'reeling') {
+    const yaw = S.target.off - 0.05;
+    // la canne suit le buste : talon devant la poitrine, tenue à deux mains
+    const turned = rower.state.yaw;
+    rod.position.set(-0.07, 0.19, 0.2).applyAxisAngle(_up, turned).add(SEAT);
+    rod.rotation.set(S.rod.tilt, turned, 0, 'YXZ'); tackle.bend(S.rod.flex); rod.updateMatrix();
+    a.set(0, 0.07, 0).applyMatrix4(rod.matrix); b.set(0, 0.3, 0).applyMatrix4(rod.matrix);
+    rower.pose(dt, a, b, yaw);
+    return;
+  }
+  stow();
+  if (f.state === 'showing' || f.state === 'releasing') {
+    const half = (S.fish.len || 0.6) * 0.3;
+    if (f.state === 'showing' && f.t > 0.35) { // les deux mains sous le poisson
+      boatView.group.worldToLocal(a.copy(S.fishPos));
+      b.set(a.x - half, a.y - 0.07, a.z); a.set(a.x + half, a.y - 0.07, a.z);
+    } else { a.set(0.16, 0.78, 0.18); b.set(-0.16, 0.78, 0.18); }
+    rower.pose(dt, a, b, Math.PI);
+    return;
+  }
+  for (const [i, o] of boatView.oars.entries()) _hands[i].set(0, 0, -GRIP).applyEuler(o.pivot.rotation).add(o.pivot.position);
+  rower.pose(dt, a, b, Math.PI);
 }
 function bladePoint(o, out) { return out.set(0, 0, 1.25).applyEuler(o.pivot.rotation).add(o.pivot.position).applyMatrix4(S.boatView.group.matrixWorld); }
 
@@ -77,29 +138,47 @@ function splash(ctx, x, z, size = 1) {
 
 // ---------------------------------------------------------------- Embarquer / débarquer
 function board(ctx) {
-  if (S.aboard || !canBoard(ctx.car, S.boat, S.geo)) return;
+  if (S.aboard || S.trip || !canBoard(ctx.car, S.geo)) return;
   const b = S.boat;
-  S.aboard = true; S.returning = false;
+  resetBoat(b, S.geo.mooring);
+  S.aboard = true;
   ctx.state.carActive = false; ctx.state.cameraOverride = true; ctx.state.focus = S.focus;
   Object.assign(S.focus, { x: b.x, y: S.geo.WATER_Y, z: b.z });
   S.cam.yaw = b.yaw; S.cam.pos.copy(ctx.camera.position); S.cam.look.set(b.x, S.geo.WATER_Y + 0.5, b.z); S.cam.snap = ctx.reduced;
+  S.rower.state.ready = false;
   sound(ctx, 'splash', b.x, b.z, 0.35, 0.9);
   splash(ctx, b.x, b.z, 1.6);
   S.ui.aboard(true, S.fishing.count);
 }
 function leave(ctx) {
   S.aboard = false;
-  S.fishing.cancel(); hideTackle();
+  S.fishing.cancel(); hideTackle(); S.wake.clear();
   ctx.state.carActive = true; ctx.state.cameraOverride = false; ctx.state.focus = null;
-  S.ui.aboard(false); S.ui.catch(null); S.ui.fish(null); S.ui.board(null);
+  S.ui.aboard(false); S.ui.catch(null); S.ui.say(null); S.ui.fish(null); S.ui.board(null);
 }
+// Débarquer, d'où que ce soit : court fondu, puis barque à son amarrage et voiture garée au pied du ponton, face au lac.
 function disembark(ctx) {
   const b = S.boat;
-  if (!S.aboard || !canStepAshore(b, S.geo)) { if (S.aboard) S.ui.say('Row closer to the shore'); return; }
-  S.returning = pierNearest(S.geo.pier, b.x, b.z).d < PIER.half + 1.6; // près du ponton : la barque reprend son amarrage
+  if (!S.aboard || S.trip || S.fishing.state !== 'idle') return;
+  S.trip = makeFade();
   b.vx = b.vz = b.yawRate = 0; b.effort = 0;
-  leave(ctx);
+  S.ui.board(null); S.ui.fish(null); S.ui.say(null);
   sound(ctx, 'splash', b.x, b.z, 0.3, 1.1);
+}
+function blocked(ctx) {
+  return (x, z) => { let hit = false; ctx.colliders.query(x, z, (c) => { if (c.r > 0 && Math.hypot(c.x - x, c.z - z) < c.r + 1.1) hit = true; }); return hit; };
+}
+function updateTrip(dt, ctx) {
+  const step = S.trip.update(dt);
+  if (step.swap) {
+    leave(ctx);
+    resetBoat(S.boat, S.geo.mooring);
+    const spot = parkingSpot(S.geo, blocked(ctx));
+    ctx.car.reset(spot.x, spot.z, spot.yaw);
+    ctx.state.carActive = false; // la voiture ne repart qu'une fois l'image revenue
+  }
+  S.ui.fade(step.opacity);
+  if (step.done) { S.trip = null; ctx.state.carActive = true; }
 }
 // ---------------------------------------------------------------- Pêche
 function aim() { // un point d'eau libre, de préférence devant et un peu à droite
@@ -110,7 +189,7 @@ function aim() { // un point d'eau libre, de préférence devant et un peu à dr
   }
   return null;
 }
-function hideTackle() { const t = S.tackle; t.bobber.visible = false; t.line.visible = false; S.fish.group.visible = false; }
+function hideTackle() { const t = S.tackle; t.bobber.visible = false; t.line.visible = false; S.fish.group.visible = false; S.bobGlow.visible = false; }
 function handle(ctx, events) {
   const { fishing: f, ui, boat: b, target } = S, now = ctx.env.time, key = !S.coarse;
   for (const ev of events) {
@@ -136,7 +215,7 @@ function handle(ctx, events) {
   }
 }
 function pressFish(ctx) {
-  if (!S.aboard) return;
+  if (!S.aboard || S.trip) return;
   if (S.fishing.state === 'idle') {
     if (!S.still) { S.ui.say('Stop the boat to fish'); return; }
     const t = aim();
@@ -145,10 +224,11 @@ function pressFish(ctx) {
   }
   handle(ctx, S.fishing.press());
 }
-const _tint = new THREE.Color();
 function showFish(species, cm) {
-  const f = S.fish, k = (Math.max(cm, 28) / 100 / f.length) * 2.4;
-  for (const m of f.materials) { m.material.color.copy(m.base).lerp(_tint.set(species.tint), 0.8); m.material.emissive.copy(_tint).multiplyScalar(0.12); }
+  const f = S.fish;
+  f.len = shownLength(cm);
+  const k = f.len / f.length, colors = { Top: species.back, Bottom: species.belly, Fins: species.fins };
+  for (const m of f.materials) { m.color.set(colors[m.name] || species.belly); f.tint(m); }
   f.group.visible = true; f.group.scale.set(k, k * species.deep, k);
   S.fishFrom.copy(S.tackle.bobber.position);
   S.tackle.bobber.visible = false;
@@ -157,7 +237,7 @@ const _a = new THREE.Vector3(), _b = new THREE.Vector3();
 function animateTackle(dt, ctx, wave) {
   const { tackle, fishing: f, boat: b, target, geo, boatView } = S, W = geo.WATER_Y, t = f.t, time = ctx.env.time;
   const casting = f.state === 'casting';
-  // canne : au repos, armée en arrière puis lancée, pliée quand le poisson tire
+  // canne : au repos, armée en arrière puis lancée, pliée quand le poisson tire (placée par animateRower)
   let tilt = 1.12, flex = 0.12;
   if (casting) tilt = t < 0.4 ? lerp(1.12, -0.55, smooth(0, 0.4, t)) : lerp(-0.55, 1.3, smooth(0.4, 0.62, t)) - 0.18 * smooth(0.62, 0.9, t);
   if (casting) flex = t < 0.4 ? -0.3 * smooth(0, 0.4, t) : 0.7 * smooth(0.4, 0.55, t) * (1 - smooth(0.6, 0.9, t));
@@ -166,11 +246,7 @@ function animateTackle(dt, ctx, wave) {
   if (f.state === 'showing' || f.state === 'releasing') { tilt = 0.75; flex = 0.45; }
   const ease = 1 - Math.exp(-(casting ? 30 : 8) * dt);
   S.rod.tilt += (tilt - S.rod.tilt) * ease; S.rod.flex += (flex - S.rod.flex) * ease;
-  let off = f.state === 'idle' ? -0.12 : target.off - 0.05;
-  off = clamp(Math.atan2(Math.sin(off), Math.cos(off)), -2.4, 2.4);
-  S.rod.yaw += (off - S.rod.yaw) * (1 - Math.exp(-8 * dt));
-  tackle.rod.rotation.set(S.rod.tilt, S.rod.yaw, 0, 'YXZ'); tackle.bend(S.rod.flex);
-  if (f.state === 'idle') { tackle.line.visible = false; tackle.bobber.visible = false; return; }
+  if (f.state === 'idle') { tackle.line.visible = false; tackle.bobber.visible = false; S.bobGlow.visible = false; return; }
   boatView.group.updateWorldMatrix(true, true);
   const bob = tackle.bobber, level = W + wave(target.x, target.z);
   if (casting) {
@@ -197,23 +273,24 @@ function animateTackle(dt, ctx, wave) {
   } else { // poisson montré puis relâché
     const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw), rx = -fz, rz = fx; // droite de la barque
     const pos = S.fishPos, cam = ctx.camera.matrixWorld.elements;
-    if (f.state === 'showing') {
+    if (f.state === 'showing') { // présenté à bout de bras, tout près
       const k = smooth(0, 0.7, t);
-      _a.set(b.x + fx * 0.4 + rx * 0.2, W + 1.4, b.z + fz * 0.4 + rz * 0.2);
+      boatView.group.localToWorld(_a.copy(FISH_HOLD));
       pos.lerpVectors(S.fishFrom, _a, k); pos.y += Math.sin(k * Math.PI) * 0.7;
-      S.releaseTo.set(b.x + fx * 2.4 + rx * 1.4, W, b.z + fz * 2.4 + rz * 1.4);
+      S.releaseTo.set(b.x + fx * 0.2 + rx * 1.15, W, b.z + fz * 0.2 + rz * 1.15);
       S.releaseFrom.copy(pos);
     } else {
       const k = clamp(t / TIMES.releasing, 0, 1);
-      pos.lerpVectors(S.releaseFrom, S.releaseTo, k); pos.y += Math.sin(k * Math.PI) * 0.55; pos.y -= 0.12 * smooth(0.85, 1, k);
+      pos.lerpVectors(S.releaseFrom, S.releaseTo, k); pos.y += Math.sin(k * Math.PI) * 0.45; pos.y -= 0.12 * smooth(0.85, 1, k);
     }
     const g = S.fish.group;
     g.position.copy(pos);
-    g.rotation.set(f.state === 'releasing' ? 1.0 * smooth(0.15, 0.8, t / TIMES.releasing) : -0.12, Math.atan2(cam[0], cam[2]), 0, 'YXZ'); // de profil, face à la caméra
+    g.rotation.set(f.state === 'releasing' ? 1.0 * smooth(0.15, 0.8, t / TIMES.releasing) : -0.1, Math.atan2(cam[0], cam[2]), 0, 'YXZ'); // de profil, face à la caméra
     S.fish.mixer.update(dt * (f.state === 'showing' ? 1.4 : 2.2));
-    if (f.state === 'showing') { _b.set(0, 0, S.fish.length * 0.5).applyEuler(g.rotation).multiplyScalar(g.scale.x).add(pos); tackle.drawLine(_b, 0.01, W); }
-    else tackle.line.visible = false;
+    tackle.line.visible = false; S.bobGlow.visible = false;
   }
+  if (tackle.bobber.visible) { S.bobGlow.visible = ctx.sky.nightness > 0.03; S.bobGlow.position.copy(tackle.bobber.position); S.bobGlow.position.y += 0.17 * tackle.bobber.scale.y; }
+  else S.bobGlow.visible = false;
 }
 
 // ---------------------------------------------------------------- Caméra de la barque
@@ -222,12 +299,12 @@ function followCamera(dt, ctx) {
   const portrait = camera.aspect < 0.9;
   let d = b.yaw - cam.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); cam.yaw += d * (1 - Math.exp(-2.2 * dt));
   const showing = f.state === 'showing' || f.state === 'releasing';
-  const dist = (portrait ? 7.4 : 5.9) - (showing ? 1.1 : 0), high = (portrait ? 3.9 : 2.7) - (showing ? 0.5 : 0);
+  const dist = (portrait ? 7.4 : 5.9) - (showing ? (portrait ? 3 : 2.5) : 0), high = (portrait ? 3.9 : 2.7) - (showing ? (portrait ? 1.6 : 1) : 0);
   const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
   _a.set(b.x - fx * dist, geo.WATER_Y + high, b.z - fz * dist);
   _a.y = Math.max(_a.y, geo.height(_a.x, _a.z) + 0.9);
   _b.set(b.x + fx * 1.8, geo.WATER_Y + (portrait ? -0.5 : 0.4), b.z + fz * 1.8);
-  if (showing) _b.set(b.x + fx * 0.8, geo.WATER_Y + (portrait ? 0.2 : 0.9), b.z + fz * 1.2);
+  if (showing) _b.set(b.x + fx * 0.3, geo.WATER_Y + (portrait ? 0.45 : 0.85), b.z + fz * 0.3);
   else if (f.state !== 'idle') { _b.x = lerp(b.x, target.x, 0.5); _b.z = lerp(b.z, target.z, 0.5); }
   if (cam.snap) { cam.pos.copy(_a); cam.look.copy(_b); cam.snap = false; }
   cam.pos.lerp(_a, 1 - Math.exp(-4.5 * dt)); cam.look.lerp(_b, 1 - Math.exp(-3.5 * dt));
@@ -246,30 +323,65 @@ export default {
     const owned = [], keep = (x) => { owned.push(x); return x; };
     reeds.scene.traverse((o) => { if (o.isMesh) o.material.color.set('#a9c27a'); });
     const pierView = makePier(geo, pier), reedMesh = makeReeds(geo, reeds), pads = makePads(geo, flower, leaf), ripples = makeRipples(geo), birds = makeBirds(geo, { reduced: ctx.reduced });
-    const boatView = buildBoat(hull, oar, keep), tackle = makeTackle();
-    tackle.rod.position.set(-0.25, 0.42, -0.32); boatView.group.add(tackle.rod);
-    tackle.bobber.scale.setScalar(1.8); // un peu plus gros que nature : il doit se lire à six mètres, même sur un téléphone
+    const boatView = buildBoat(hull, oar, keep), tackle = makeTackle(), coarse = matchMedia('(pointer: coarse)').matches;
+    const rower = makeRower(), wake = makeWake(geo), waterline = makeWaterline(geo, waterlineOutline(boatView.hullGeos, BOAT.draft)), night = makeNight();
+    rower.group.visible = false;
+    boatView.group.add(tackle.rod, rower.group);
+    tackle.bobber.scale.setScalar(coarse ? 2.4 : 1.8); // plus gros que nature : il doit se lire à six mètres, même sur un téléphone
 
-    // poisson montré à la prise : un seul modèle (silhouette allongée), teinte et hauteur selon l'espèce
-    const fish = { group: new THREE.Group(), length: 0.49, mixer: new THREE.AnimationMixer(fishGltf.scene), materials: [] };
+    // poisson montré à la prise : un seul modèle (silhouette allongée), couleurs et hauteur selon l'espèce
+    const fish = { group: new THREE.Group(), length: 0.49, len: 0.6, mixer: new THREE.AnimationMixer(fishGltf.scene), materials: [] };
     fishGltf.scene.position.y -= 0.08; fish.group.add(fishGltf.scene); fish.group.visible = false;
-    fishGltf.scene.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; fish.materials.push({ material: o.material, base: o.material.color.clone() }); } });
+    fishGltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      o.frustumCulled = false;
+      const m = o.material;
+      Object.assign(m, { transparent: false, opacity: 1, depthWrite: true, roughness: 0.5, metalness: 0, envMapIntensity: 0.35 });
+      if (!fish.materials.includes(m)) fish.materials.push(m);
+    });
+    // un œil de chaque côté : sans lui, la silhouette ne se lit pas comme un poisson (tête vers +z)
+    const eyeGeo = keep(new THREE.SphereGeometry(0.014, 10, 8)), pupilGeo = keep(new THREE.SphereGeometry(0.008, 8, 6));
+    const eyeMat = keep(new THREE.MeshBasicMaterial({ color: '#c9b36a' })), pupilMat = keep(new THREE.MeshBasicMaterial({ color: '#0a0a0a' }));
+    for (const side of [1, -1]) {
+      const eye = new THREE.Mesh(eyeGeo, eyeMat), pupil = new THREE.Mesh(pupilGeo, pupilMat);
+      eye.position.set(side * 0.022, 0.012, 0.17); eye.scale.x = 0.5; pupil.position.set(side * 0.029, 0.012, 0.172); pupil.scale.x = 0.5;
+      fish.group.add(eye, pupil);
+    }
+    // un fond d'émissif pour que la couleur reste franche à contre-jour ; plus fort sous la lanterne
+    fish.tint = (m) => m.emissive.copy(m.color).multiplyScalar(0.14 + 0.3 * Math.max(0, ctx.sky?.nightness || 0));
     if (fishGltf.animations[0]) fish.mixer.clipAction(fishGltf.animations[0]).play();
+
+    // nuit : lanternes à la poupe et au bout du ponton, flaques de lumière, matières qui les reçoivent
+    const end = PIER.module / 2 + 2 * PIER.step + 1.37, deck = geo.WATER_Y + 0.32;
+    const at = (s, side) => [geo.pier.x + geo.pier.dx * s + geo.pier.dz * side, geo.pier.z + geo.pier.dz * s - geo.pier.dx * side];
+    const pierLantern = night.lantern(1.55, 0.035), [lx, lz] = at(end, 1.0), pierPool = night.pool(2.6, 0.4), pierWater = night.pool(3.4, 0.2);
+    pierLantern.position.set(lx, geo.WATER_Y - 0.1, lz);
+    pierPool.position.set(...[at(end - 0.8, 0)[0], deck + 0.03, at(end - 0.8, 0)[1]]);
+    pierWater.position.set(...[at(end + 0.6, 0)[0], geo.WATER_Y + 0.06, at(end + 0.6, 0)[1]]);
+    const boatLantern = night.lantern(0.32), boatPool = night.pool(3.2, 0.24);
+    boatLantern.position.set(0, 0.44, -1.32); boatView.group.add(boatLantern);
+    const bobGlow = night.halo(coarse ? 0.75 : 0.55, '#ffe27a', 0.95);
+    for (const m of boatView.materials) night.lit(m, 0.55);
+    night.lit(rower.material, 0.45);
+    const seen = new Set();
+    pierView.traverse((o) => { if (o.isMesh && !seen.has(o.material)) { seen.add(o.material); night.lit(o.material, 0.4); } });
+    tackle.bobber.traverse((o) => { if (o.isMesh) night.lit(o.material, 1.1); });
 
     // amarre : du poteau du ponton à l'étrave
     const ropeGeo = keep(new THREE.BufferGeometry()); ropeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(14 * 3), 3));
     const rope = new THREE.Line(ropeGeo, keep(new THREE.LineBasicMaterial({ color: '#c9b68a' }))); rope.frustumCulled = false;
 
-    root.add(pierView, reedMesh, pads.group, ripples.mesh, birds.group, boatView.group, tackle.bobber, tackle.line, rope, fish.group);
+    root.add(pierView, reedMesh, pads.group, ripples.mesh, wake.mesh, waterline.mesh, birds.group, boatView.group, tackle.bobber, tackle.line, rope, fish.group, pierLantern, pierPool, pierWater, boatPool, bobGlow);
     ctx.scene.add(root);
     for (const [x, z, r] of pierColliders(geo)) ctx.colliders.add(x, z, r, 'dock', -1);
 
-    const coarse = matchMedia('(pointer: coarse)').matches;
     S = {
       geo, root, pierView, reedMesh, pads, ripples, birds, boatView, tackle, fish, rope, owned, coarse,
-      boat: makeBoat(geo.mooring), aboard: false, returning: false, still: true,
+      rower, wake, waterline, night, boatPool, bobGlow, trip: null,
+      beam: 1, headlights: ctx.scene.children.filter((o) => o.isSpotLight && o.color.getHex() === 0xfff0d0), // créés par main.js
+      boat: makeBoat(geo.mooring), aboard: false, still: true,
       fishing: makeFishing({ window: coarse ? 1.6 : 1.25 }), target: { x: 0, z: 0, off: -0.2 },
-      rod: { tilt: 1.12, flex: 0.12, yaw: -0.12 }, nibble: -9, biteRipple: 0, reelT: 0, wakeT: 0, stroke: -1, ambience: -1, time: 0,
+      rod: { tilt: 1.12, flex: 0.12 }, nibble: -9, biteRipple: 0, reelT: 0, stroke: -1, ambience: -1, time: 0,
       focus: { x: 0, y: 0, z: 0 }, fishPos: new THREE.Vector3(), fishFrom: new THREE.Vector3(), releaseFrom: new THREE.Vector3(), releaseTo: new THREE.Vector3(),
       cam: { yaw: 0, pos: new THREE.Vector3(), look: new THREE.Vector3(), snap: false },
     };
@@ -282,15 +394,17 @@ export default {
     addEventListener('keydown', S.onKey);
     ctx.on('reset', () => { // R : à terre, barque au ponton
       if (!S) return;
-      if (S.aboard) leave(ctx);
-      resetBoat(S.boat, S.geo.mooring); S.returning = false;
+      if (S.trip) { S.trip = null; S.ui.fade(0); ctx.state.carActive = true; }
+      if (S.aboard) leave(ctx); else S.ui.say(null);
+      resetBoat(S.boat, S.geo.mooring);
     });
-    placeBoat(0, ctx, () => 0);
+    placeBoat(ctx, () => 0);
   },
 
   update(dt, ctx) {
     if (!S) return;
     const { geo, boat: b, ui } = S, { LAKE, WATER_Y } = geo, time = (S.time += dt), wave = (x, z) => waveHeight(x, z, ctx.env.time);
+    if (S.trip) updateTrip(dt, ctx);
     const at = S.aboard ? b : ctx.car, far = Math.hypot(at.x - LAKE.x, at.z - LAKE.z);
     const near = Math.hypot(ctx.camera.position.x - LAKE.x, ctx.camera.position.z - LAKE.z);
     const level = clamp(1 - (far - LAKE.r) / 55, 0, 1);
@@ -298,48 +412,46 @@ export default {
     S.root.visible = Math.min(far, near) < SEE;
     ui.update(dt);
     if (!S.aboard) {
-      if (!S.root.visible) { ui.board(null); return; }
-      const dc = Math.hypot(ctx.car.x - b.x, ctx.car.z - b.z);
-      if (dc > 60 && Math.hypot(b.x - geo.mooring.x, b.z - geo.mooring.z) > 0.1) { resetBoat(b, geo.mooring); S.returning = false; }
-      ui.board(canBoard(ctx.car, b, geo) ? 'Board' : null);
-      if (far > LIVE) return;
+      ui.board(!S.trip && S.root.visible && canBoard(ctx.car, geo) ? 'Board' : null);
+      if (!S.root.visible || far > LIVE) return;
     }
 
-    if (S.aboard) {
+    if (S.aboard && !S.trip) {
       const inp = ctx.rawInp, fwd = inp.throttle - inp.brake, rowing = Math.abs(fwd) + Math.abs(inp.steer) > 0.15;
       stepBoat(b, { fwd, turn: inp.steer, hold: inp.hand }, dt, geo);
       S.still = !rowing && Math.hypot(b.vx, b.vz) < STILL_SPEED;
       if (b.bumped > 0.5) { sound(ctx, 'splash', b.x, b.z, clamp(b.bumped / 3, 0.1, 0.5), 0.8); splash(ctx, b.x, b.z, 1.4); }
       handle(ctx, S.fishing.update(dt, S.still));
     }
-    placeBoat(dt, ctx, wave);
+    placeBoat(ctx, wave);
     animateOars(dt);
+    S.boatView.group.updateWorldMatrix(true, true);
+    animateRower(dt, ctx);
 
+    let stern = null;
     if (S.aboard) {
       S.boatView.group.updateWorldMatrix(true, true);
       // coups de rame : son et ronds quand les pales entrent dans l'eau
       const cycle = Math.floor(b.phase / (Math.PI * 2));
       if (b.effort > 0.35 && cycle !== S.stroke && Math.sin(b.phase) > 0.45) {
         S.stroke = cycle; sound(ctx, 'paddle', b.x, b.z, 0.4 + 0.5 * b.effort, 0.95);
-        for (const o of S.boatView.oars) if (Math.abs(o.side > 0 ? b.driveL : b.driveR) > 0.2) { bladePoint(o, _a); S.ripples.add(_a.x, _a.z, 0.08, 0.55, 1.5, 0.34); S.ripples.add(_a.x, _a.z, 0.05, 0.3, 1, 0.28, 0.2); }
+        for (const o of S.boatView.oars) if (Math.abs(o.side > 0 ? b.driveL : b.driveR) > 0.2) { bladePoint(o, _a); S.ripples.add(_a.x, _a.z, 0.06, 0.42, 1.1, 0.2); }
       }
-      const v = Math.hypot(b.vx, b.vz); // sillage
-      if (v > 0.3 && (S.wakeT += dt) > 0.11) {
-        S.wakeT = 0;
-        const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw), end = b.speed >= 0 ? -1.5 : 1.5, a = clamp(v / 2.2, 0.15, 1) * 0.15;
-        for (const side of [1, -1]) S.ripples.add(b.x + fx * end + fz * side * 0.3, b.z + fz * end - fx * side * 0.3, 0.03, 0.15, 1.7, a, 0, 6, b.yaw + side * 0.22); // deux traits fins en V
-      }
+      const v = Math.hypot(b.vx, b.vz), way = b.speed >= 0 ? 1 : -1, fx = Math.sin(b.yaw) * way, fz = Math.cos(b.yaw) * way; // sillage
+      stern = { x: b.x - fx * 1.45, z: b.z - fz * 1.45, dx: v > 0.2 ? b.vx / v : fx, dz: v > 0.2 ? b.vz / v : fz, strength: clamp((v - 0.25) / 2, 0, 1) * 0.24 };
       Object.assign(S.focus, { x: b.x, y: WATER_Y, z: b.z });
       followCamera(dt, ctx);
       const f = S.fishing.state;
-      ui.board(canStepAshore(b, geo) && (f === 'idle') ? 'Step ashore' : null);
+      ui.board(f === 'idle' && !S.trip ? (nearPier(b, geo) ? 'Step ashore' : 'Back to pier') : null);
       ui.help(f === 'idle');
-      ui.fish(f === 'idle' ? (S.still ? 'Cast' : null) : f === 'waiting' ? 'Reel in' : f === 'bite' ? 'Strike' : f === 'showing' ? 'Release' : null, f === 'bite');
+      ui.fish(S.trip ? null : f === 'idle' ? (S.still ? 'Cast' : null) : f === 'waiting' ? 'Reel in' : f === 'bite' ? 'Strike' : f === 'showing' ? 'Release' : null, f === 'bite');
     } else ui.fish(null);
 
     animateTackle(dt, ctx, wave);
+    S.wake.update(dt, stern, wave);
+    S.waterline.update(b, wave);
     const boatNear = Math.hypot(b.x - LAKE.x, b.z - LAKE.z) < LAKE.r + 4;
-    S.birds.update(dt, time, boatNear && (S.aboard || S.returning) ? b : null, wave, {
+    S.birds.update(dt, time, boatNear && S.aboard ? b : null, wave, {
       call: (bird) => { const d = Math.hypot(bird.x - ctx.camera.position.x, bird.z - ctx.camera.position.z); if (d < 40) sound(ctx, bird.k.sound, bird.x, bird.z, clamp(1 - d / 40, 0.1, 1), bird.name === 'hen' ? 1.08 : 1); },
       wake: (bird) => { const big = bird.name === 'swan' ? 1.8 : 1; S.ripples.add(bird.x - Math.sin(bird.yaw) * 0.25 * big, bird.z - Math.cos(bird.yaw) * 0.25 * big, 0.08 * big, 0.45 * big, 1.5, clamp(bird.speed, 0.15, 0.6) * 0.5, 0, 1.4, bird.yaw); },
     });
@@ -347,11 +459,21 @@ export default {
     const day = ctx.sky.daylight;
     S.ripples.color.copy(ctx.sky.horizon).lerp(_white, 0.45 * day).multiplyScalar(0.5 + 0.6 * day).addScalar(0.04);
     S.ripples.update(dt, wave);
+    S.wake.color.copy(S.ripples.color); S.waterline.color.setScalar(0.12 + 0.8 * day);
+    S.boatPool.position.set(b.x - Math.sin(b.yaw) * 0.9, WATER_Y + wave(b.x, b.z) + 0.04, b.z - Math.cos(b.yaw) * 0.9);
+    S.night.update(ctx.sky.nightness);
+    // Phares (réglés par main.js à chaque image, avant les modules) : éteints quand on est dans la barque, en veilleuse quand la
+    // voiture est arrêtée près du ponton. Tournés vers le lac, à pleine puissance ils noyaient le ponton et la barque en blanc.
+    const parkedByPier = !S.aboard && Math.abs(ctx.car.speed) < 3 && pierNearest(geo.pier, ctx.car.x, ctx.car.z).d < 11;
+    S.beam += ((S.aboard ? 0 : parkedByPier ? 0.06 : 1) - S.beam) * (1 - Math.exp(-4 * dt));
+    if (S.aboard) S.beam = 0;
+    for (const spot of S.headlights) spot.intensity *= S.beam;
   },
 
   dispose(ctx) {
     if (!S) return;
     if (S.aboard) leave(ctx);
+    if (S.trip) { S.trip = null; ctx.state.carActive = true; }
     removeEventListener('keydown', S.onKey);
     ctx.audio.ambience?.('lake', 0);
     ctx.scene.remove(S.root);
@@ -364,21 +486,14 @@ export default {
     for (const x of gone) x.dispose();
     for (const x of S.owned) x.dispose();
     S.birds.dispose(); S.pads.dispose(); S.ripples.dispose(); S.tackle.dispose(); S.ui.dispose();
+    S.rower.dispose(); S.wake.dispose(); S.waterline.dispose(); S.night.dispose();
     S = null;
   },
 };
 const _white = new THREE.Color(1, 1, 1);
 
-function placeBoat(dt, ctx, wave) {
-  const { boat: b, geo, boatView, time, rope } = S, m = geo.mooring;
-  if (S.returning && !S.aboard) { // retour en douceur à l'amarrage
-    const k = 1 - Math.exp(-1.6 * dt);
-    let dy = m.yaw - b.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-    // si la barque est de l'autre côté du ponton, elle reprend directement sa place
-    if (Math.hypot(m.x - b.x, m.z - b.z) > 4) resetBoat(b, m);
-    else { b.x += (m.x - b.x) * k; b.z += (m.z - b.z) * k; b.yaw += dy * k; }
-    if (Math.hypot(m.x - b.x, m.z - b.z) < 0.05) { resetBoat(b, m); S.returning = false; }
-  }
+function placeBoat(ctx, wave) {
+  const { boat: b, geo, boatView, rope } = S, m = geo.mooring;
   // la barque suit la houle (hauteur, tangage, roulis) ; en mouvement réduit l'eau est immobile et la coque aussi
   const still = ctx.reduced ? 0 : 1, fx = Math.sin(b.yaw), fz = Math.cos(b.yaw);
   const bow = wave(b.x + fx * 1.2, b.z + fz * 1.2), stern = wave(b.x - fx * 1.2, b.z - fz * 1.2), port = wave(b.x + fz * 0.45, b.z - fx * 0.45), starboard = wave(b.x - fz * 0.45, b.z + fx * 0.45);

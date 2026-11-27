@@ -67,8 +67,8 @@ void main() {
   gl_Position = projectionMatrix * mv;
   float blink = 0.55 + 0.45 * sin(uTime * (0.8 + aS.z) * uMotion + ph * 3.0);
   float d = length(w - uCenter) / uR;
-  vA = uNight * blink * (1.0 - smoothstep(0.6, 1.0, d));
-  gl_PointSize = uSize * uScale / max(-mv.z, 0.5) * (0.6 + 0.4 * blink);
+  vA = uNight * blink * (1.0 - smoothstep(0.6, 1.0, d)) * smoothstep(2.0, 6.0, -mv.z); // s'efface près de la caméra (sinon : gros disques blancs)
+  gl_PointSize = min(uSize * uScale / max(-mv.z, 0.5) * (0.6 + 0.4 * blink), 12.0);
 }`;
 const FF_FRAG = /* glsl */ `
 precision highp float; varying float vA;

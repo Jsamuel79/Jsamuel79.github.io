@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { HALF, R_OPEN, height, fbm, vnoise, gradient, biome } from './terrain.js';
+import { HALF, R_OPEN, R_WALL, height, heightV6, fbm, vnoise, gradient, biome } from './terrain.js';
 import { colliders } from './collide.js';
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -20,7 +20,7 @@ export function makeHeightTexture() {
     const r = Math.hypot(x, z);
     const dens = (1 - smooth(0.42, 0.7, slope)) * (1 - smooth(R_OPEN + 60, R_OPEN + 90, r)) * (0.55 + 0.45 * smooth(0.35, 0.6, fbm(x * 0.05 + 40, z * 0.05 + 7, 3)));
     biome(x, z, bio);
-    const k = (j * HT_N + i) * 2; data[k] = h; data[k + 1] = dens * (1 - dirtPatch(x, z) * 0.9) * (1 - bio.desert * 0.97) * (1 - smooth(0.3, 0.6, bio.lake));
+    const k = (j * HT_N + i) * 2; data[k] = h; data[k + 1] = dens * (1 - dirtPatch(x, z) * 0.9) * (1 - smooth(0.04, 0.4, bio.desert)) * (1 - smooth(0.3, 0.6, bio.lake));
   }
   const t = new THREE.DataTexture(data, HT_N, HT_N, THREE.RGFormat, THREE.FloatType);
   t.minFilter = t.magFilter = THREE.NearestFilter; t.generateMipmaps = false; t.needsUpdate = true;
@@ -46,122 +46,413 @@ export async function loadGroundTextures(base, anisotropy = 8) {
   return { grass, dirt, rock };
 }
 
-// --- Terrain : trois textures mélangées par sommet (herbe, terre/chemin, roche) + sable, chacune lue à deux échelles
-// (près : le grain ; loin : les grandes taches, ce qui casse la répétition). Éclairage Lambert, ombres et brume de three.js.
-export function makeTerrain(segs, tex) {
-  const geo = new THREE.PlaneGeometry(2 * HALF, 2 * HALF, segs, segs);
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.attributes.position, n = pos.count;
-  const col = new Float32Array(n * 3), mix = new Float32Array(n * 3), tmp = new THREE.Color();
-  const dry = new THREE.Color(1.12, 1.05, 0.8), lush = new THREE.Color(0.8, 0.98, 0.78), far = new THREE.Color(0.62, 0.78, 0.6), mud = new THREE.Color(0.45, 0.4, 0.34);
-  const g = { x: 0, z: 0 }, bio = {};
-  for (let i = 0; i < n; i++) {
-    const x = pos.getX(i), z = pos.getZ(i), h = height(x, z); pos.setY(i, h);
-    gradient(x, z, g); const slope = Math.hypot(g.x, g.z); biome(x, z, bio);
-    tmp.setRGB(1, 1, 1).lerp(lush, smooth(0.35, 0.7, fbm(x * 0.03 + 5, z * 0.03 + 2, 3)));
-    tmp.lerp(dry, smooth(0.6, 0.8, fbm(x * 0.02 + 90, z * 0.02 + 30, 2)) * 0.7);
-    tmp.lerp(far, smooth(R_OPEN + 10, R_OPEN + 70, Math.hypot(x, z)) * 0.8);
-    const wet = smooth(0.25, 0.6, bio.lake); tmp.lerp(mud, wet * 0.8);
-    tmp.multiplyScalar(0.92 + 0.16 * vnoise(x * 0.4, z * 0.4));
-    col[i * 3] = tmp.r; col[i * 3 + 1] = tmp.g; col[i * 3 + 2] = tmp.b;
-    const sand = smooth(0.15, 0.7, bio.desert);
-    mix[i * 3] = Math.max(smooth(0.3, 0.52, slope) * 0.9, dirtPatch(x, z), wet); mix[i * 3 + 1] = sand; mix[i * 3 + 2] = smooth(0.58, 0.85, slope) * (1 - sand);
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setAttribute('aMix', new THREE.BufferAttribute(mix, 3));
-  geo.computeVertexNormals();
+// --- Terrain : textures mélangées par sommet (herbe, terre/chemin ou éboulis, sable, roche, sous-bois des versants), chacune lue
+// à deux échelles (près : le grain ; loin : les grandes taches, ce qui casse la répétition). Éclairage Lambert, ombres et brume de three.js.
+// Le carré jouable est prolongé par une jupe (makeSkirt) : versants boisés puis montagnes, même matériau, sans physique.
+const lerp = (a, b, t) => a + (b - a) * t;
+const _g = { x: 0, z: 0 }, _bio = {}, _c = new THREE.Color();
+const DRY = new THREE.Color(1.12, 1.05, 0.8), LUSH = new THREE.Color(0.8, 0.98, 0.78), FAR = new THREE.Color(0.62, 0.78, 0.6), MUD = new THREE.Color(0.45, 0.4, 0.34);
+const WOOD = new THREE.Color(0.5, 0.6, 0.44), ALP = new THREE.Color(0.95, 0.9, 0.7);
+// Couleur et mélange d'un sommet. col : teinte (multiplie les textures) ; mix : x terre/éboulis, y sable, z roche, w versant boisé.
+function groundVertex(x, z, h, col, mix, k, nor) {
+  gradient(x, z, _g); const slope = Math.hypot(_g.x, _g.z), r = Math.hypot(x, z); biome(x, z, _bio);
+  if (nor) { const l = Math.hypot(_g.x, 1, _g.z); nor[k * 3] = -_g.x / l; nor[k * 3 + 1] = 1 / l; nor[k * 3 + 2] = -_g.z / l; }
+  const hillW = Math.max(smooth(R_OPEN + 5, R_OPEN + 40, r) * smooth(0.12, 0.35, slope), smooth(R_WALL - 20, R_WALL + 6, r));
+  const alp = hillW * smooth(120, 185, h + 60 * (vnoise(x * 0.02, z * 0.02) - 0.5)); // au-dessus de la limite des arbres
+  _c.setRGB(1, 1, 1).lerp(LUSH, smooth(0.35, 0.7, fbm(x * 0.03 + 5, z * 0.03 + 2, 3)));
+  _c.lerp(DRY, smooth(0.6, 0.8, fbm(x * 0.02 + 90, z * 0.02 + 30, 2)) * 0.7);
+  _c.lerp(FAR, smooth(R_OPEN + 10, R_OPEN + 70, r) * 0.8 * (1 - hillW));
+  _c.lerp(WOOD, hillW * (0.75 + 0.25 * smooth(0.3, 0.7, fbm(x * 0.012 + 3, z * 0.012 + 44, 2)))).lerp(ALP, alp * 0.8);
+  const wet = smooth(0.25, 0.6, _bio.lake); _c.lerp(MUD, wet * 0.8);
+  _c.multiplyScalar(0.92 + 0.16 * vnoise(x * 0.4, z * 0.4));
+  col[k * 3] = _c.r; col[k * 3 + 1] = _c.g; col[k * 3 + 2] = _c.b;
+  const sand = smooth(0.15, 0.7, _bio.desert), n2 = fbm(x * 0.045 + 3, z * 0.045 + 8, 2);
+  const scree = hillW * smooth(0.52, 0.68, fbm(x * 0.03 + 21, z * 0.03 + 4, 2)) * smooth(0.4, 0.8, slope) * 0.95;
+  mix[k * 4] = Math.max(smooth(0.3, 0.52, slope) * 0.9 * (1 - hillW * 0.9) * (1 - 0.8 * smooth(R_OPEN - 8, R_OPEN + 20, r) * smooth(0.6, 0.4, n2 + 0.1)), dirtPatch(x, z) * (1 - hillW), wet, scree);
+  mix[k * 4 + 1] = sand;
+  // roche : partout sur les fortes pentes de la plaine ; sur les versants, seulement en affleurements (pente + bruit) et en altitude
+  mix[k * 4 + 2] = Math.max(lerp(smooth(0.58, 0.85, slope), smooth(1.2, 1.75, slope + (n2 - 0.45) * 1.3), hillW), alp * smooth(0.35, 0.9, slope + (n2 - 0.5))) * (1 - sand);
+  mix[k * 4 + 3] = hillW * (1 - alp);
+}
+function groundMaterial(tex) {
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true }); // Lambert : bien moins cher que PBR sur un écran couvert de sol
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.tGrass = { value: tex.grass }; sh.uniforms.tDirt = { value: tex.dirt }; sh.uniforms.tRock = { value: tex.rock };
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aMix; varying vec3 vMix; varying vec3 vWp;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMix = aMix; vWp = position;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock; varying vec3 vMix; varying vec3 vWp;')
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aMix; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMix = aMix; vWp = position; vNw = normal;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
       .replace('#include <map_fragment>', /* glsl */ `
         float farK = smoothstep(14.0, 80.0, length(vViewPosition));
-        vec3 cg = mix(texture2D(tGrass, vWp.xz * 0.16).rgb, texture2D(tGrass, vWp.xz * 0.023 + 0.3).rgb, 0.3 + 0.55 * farK) * vec3(0.78, 1.04, 0.66);
+        vec3 cgF = texture2D(tGrass, vWp.xz * 0.023 + 0.3).rgb;
+        vec3 cg = mix(texture2D(tGrass, vWp.xz * 0.16).rgb, cgF, 0.3 + 0.55 * farK) * vec3(0.78, 1.04, 0.66);
+        // versants : sous-bois sombre, tacheté à grande échelle
+        cg = mix(cg, cg * vec3(0.5, 0.58, 0.46) * (0.55 + 1.1 * cgF.g), vMix.w);
         // terre, sable et roche ne sont lus que là où ils apparaissent (la prairie plate ne paie que l'herbe) ;
         // les dérivées sont prises hors des branches pour garder des mipmaps corrects
-        vec2 uvN = vWp.xz * 0.21, uvF = vWp.xz * 0.031 + 0.6, uvR = vWp.xz * 0.09;
-        vec2 dNx = dFdx(uvN), dNy = dFdy(uvN), dFx = dFdx(uvF), dFy = dFdy(uvF), dRx = dFdx(uvR), dRy = dFdy(uvR);
+        vec2 uvN = vWp.xz * 0.21, uvF = vWp.xz * 0.031 + 0.6, uvR = vWp.xz * 0.09, uvX = vWp.zy * 0.09, uvZ = vWp.xy * 0.09;
+        // une seule paire de dérivées (celle de la position), dont toutes les autres se déduisent
+        vec3 dWx = dFdx(vWp), dWy = dFdy(vWp);
+        vec2 dNx = dWx.xz * 0.21, dNy = dWy.xz * 0.21, dFx = dWx.xz * 0.031, dFy = dWy.xz * 0.031, dRx = dWx.xz * 0.09, dRy = dWy.xz * 0.09;
+        vec2 dXx = dWx.zy * 0.09, dXy = dWy.zy * 0.09, dZx = dWx.xy * 0.09, dZy = dWy.xy * 0.09;
         vec3 gcol = cg;
         if (vMix.x > 0.02 || vMix.y > 0.02) {
           vec3 cdN = textureGrad(tDirt, uvN, dNx, dNy).rgb, cdF = textureGrad(tDirt, uvF, dFx, dFy).rgb;
           vec3 cd = mix(cdN, cdF, 0.25 + 0.55 * farK);
           float grain = dot(cdN, vec3(0.6)), wave = 0.5 + 0.5 * sin(vWp.x * 2.3 + vWp.z * 0.7 + cdF.r * 5.0);
-          vec3 cs = vec3(0.80, 0.62, 0.39) * (0.72 + 0.5 * grain) * (0.9 + 0.12 * wave * (1.0 - farK));
+          vec3 cs = vec3(0.50, 0.31, 0.145) * (0.72 + 0.5 * grain) * (0.9 + 0.12 * wave * (1.0 - farK));
           // la terre apparaît d'abord dans les creux de la texture d'herbe : lisière irrégulière
           float wd = smoothstep(0.35, 0.65, vMix.x + (0.5 - dot(cg, vec3(0.6))) * 0.9) * smoothstep(0.02, 0.1, vMix.x);
-          gcol = mix(gcol, cd * vec3(1.05, 0.98, 0.9), wd);
+          gcol = mix(gcol, cd * mix(vec3(1.05, 0.98, 0.9), vec3(0.6, 0.6, 0.6), vMix.w), wd); // sur les versants : éboulis gris
           gcol = mix(gcol, cs, smoothstep(0.2, 0.8, vMix.y + (grain - 0.5) * 0.3) * smoothstep(0.02, 0.1, vMix.y));
         }
-        if (vMix.z > 0.02) gcol = mix(gcol, textureGrad(tRock, uvR, dRx, dRy).rgb * 0.9, smoothstep(0.3, 0.7, vMix.z));
+        if (vMix.z > 0.02) {
+          // roche projetée selon la face (les parois ne sont plus striées par l'étirement de la texture)
+          vec3 an = vNw * vNw; an.y *= 0.7; an /= an.x + an.y + an.z;
+          vec3 cr = textureGrad(tRock, uvR, dRx, dRy).rgb * an.y + textureGrad(tRock, uvX, dXx, dXy).rgb * an.x + textureGrad(tRock, uvZ, dZx, dZy).rgb * an.z;
+          float wr = smoothstep(0.3, 0.7, vMix.z + (dot(cr, vec3(0.5)) - 0.35) * 0.5 * vMix.w);
+          gcol = mix(gcol, mix(cr * 0.9, mix(cr, vec3(dot(cr, vec3(0.6))), 0.7) * vec3(1.0, 0.99, 0.96), vMix.w), wr); // versants : roche grise
+        }
         diffuseColor.rgb *= gcol * 0.95;`);
   };
-  const mesh = new THREE.Mesh(geo, mat); mesh.receiveShadow = true; mesh.name = 'terrain';
+  return mat;
+}
+export function makeTerrain(segs, tex) {
+  const geo = new THREE.PlaneGeometry(2 * HALF, 2 * HALF, segs, segs);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position, n = pos.count, col = new Float32Array(n * 3), mix = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) { const x = pos.getX(i), z = pos.getZ(i), h = height(x, z); pos.setY(i, h); groundVertex(x, z, h, col, mix, i); }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setAttribute('aMix', new THREE.BufferAttribute(mix, 4));
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, groundMaterial(tex)); mesh.receiveShadow = true; mesh.name = 'terrain';
+  mesh.add(makeSkirt(segs, mesh.material));
+  return mesh;
+}
+// Jupe : du bord du carré jusqu'à 780 m, en anneaux de plus en plus larges. Le premier anneau reprend exactement les sommets du
+// bord du terrain (pas de fente).
+function makeSkirt(segs, material) {
+  const RINGS = 26, ROUT = 780, edge = [];
+  for (let i = 0; i < segs; i++) edge.push([-HALF + (i / segs) * 2 * HALF, -HALF]);
+  for (let i = 0; i < segs; i++) edge.push([HALF, -HALF + (i / segs) * 2 * HALF]);
+  for (let i = 0; i < segs; i++) edge.push([HALF - (i / segs) * 2 * HALF, HALF]);
+  for (let i = 0; i < segs; i++) edge.push([-HALF, HALF - (i / segs) * 2 * HALF]);
+  const E = edge.length, n = E * (RINGS + 1), P = new Float32Array(n * 3), N = new Float32Array(n * 3), col = new Float32Array(n * 3), mix = new Float32Array(n * 4), I = [];
+  for (let j = 0; j <= RINGS; j++) for (let e = 0; e < E; e++) {
+    const [ex, ez] = edge[e], r0 = Math.hypot(ex, ez), t = Math.pow(j / RINGS, 1.7), rr = r0 + (ROUT - r0) * t, x = (ex / r0) * rr, z = (ez / r0) * rr, k = j * E + e;
+    const h = j === RINGS ? height(x, z) - 60 : height(x, z); // le dernier anneau plonge : pas de bord flottant
+    P[k * 3] = x; P[k * 3 + 1] = h; P[k * 3 + 2] = z; groundVertex(x, z, h, col, mix, k, N);
+  }
+  for (let j = 0; j < RINGS; j++) for (let e = 0; e < E; e++) { const a = j * E + e, b = j * E + ((e + 1) % E), c = a + E, d = b + E; I.push(a, b, c, b, d, c); }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(P, 3)); geo.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setAttribute('aMix', new THREE.BufferAttribute(mix, 4)); geo.setIndex(I);
+  const mesh = new THREE.Mesh(geo, material); mesh.name = 'skirt'; mesh.frustumCulled = false; mesh.receiveShadow = false;
   return mesh;
 }
 
-// --- Sapins : tronc + étages de branches retombantes, au contour en étoile irrégulière ; teinte sombre au cœur, claire aux pointes.
-// Un InstancedMesh = un seul appel de dessin.
-function pineGeometry() {
-  const r = rng(4242), P = [], C = [], N = [], I = [];
-  const dark = new THREE.Color('#0e2413'), light = new THREE.Color('#3f6b2e'), bark = new THREE.Color('#3b2a1d'), c = new THREE.Color();
-  const push = (x, y, z, col, nx, ny, nz) => { P.push(x, y, z); C.push(col.r, col.g, col.b); const l = Math.hypot(nx, ny, nz) || 1; N.push(nx / l, ny / l, nz / l); return P.length / 3 - 1; };
-  // tronc
-  const TS = 6, TH = 2.2;
-  for (let k = 0; k < TS; k++) { const a = (k / TS) * 6.2832, ca = Math.cos(a), sa = Math.sin(a); push(ca * 0.2, -0.3, sa * 0.2, bark, ca, 0, sa); push(ca * 0.1, TH, sa * 0.1, bark, ca, 0, sa); }
-  for (let k = 0; k < TS; k++) { const a = k * 2, b = ((k + 1) % TS) * 2; I.push(a, a + 1, b, b, a + 1, b + 1); }
-  // étages
-  const TIERS = 10, H = 6.6, L = 9;
-  for (let t = 0; t < TIERS; t++) {
-    const u = t / (TIERS - 1), y = 1.0 + u * (H - 1.5), R = (2.0 * Math.pow(1 - u, 0.8) + 0.16) * (0.9 + r() * 0.2), rise = 0.62 + 0.25 * (1 - u), rot = r() * 6.2832;
-    const apex = push(0, y + rise, 0, c.copy(dark).lerp(light, 0.1 + 0.25 * u), 0, 1, 0);
-    const ring = [];
-    for (let k = 0; k < 2 * L; k++) {
-      const tip = k % 2 === 0, a = rot + (k / (2 * L)) * 6.2832 + (r() - 0.5) * 0.12, rr = R * (tip ? 0.82 + r() * 0.36 : 0.46 + r() * 0.16);
-      const ca = Math.cos(a), sa = Math.sin(a), yy = y - (tip ? 0.34 + r() * 0.2 : 0.02) * (0.5 + R * 0.45);
-      ring.push(push(ca * rr, yy, sa * rr, c.copy(dark).lerp(light, tip ? 0.75 + r() * 0.25 : 0.2), ca, tip ? 0.55 : 1.4, sa)); // normale : vers l'extérieur aux pointes, vers le haut dans les creux
+const slopeV6 = (x, z) => Math.hypot(heightV6(x + 0.6, z) - heightV6(x - 0.6, z), heightV6(x, z + 0.6) - heightV6(x, z - 0.6)) / 1.2;
+// --- Épicéas. Trois géométries pour le même arbre (10 m à l'échelle 1, houppier à partir de 1,5 m) :
+//   près  : tronc + ~75 rameaux (cartes en toit, texture de rameau à aiguilles découpée par alpha) + cœur sombre opaque ;
+//   loin  : la même construction en 7 verticilles (~170 triangles), même texture, donc même teinte et même silhouette ;
+//   ombre : étages pleins (les cartes projetteraient des rectangles).
+// L'atlas (rameau vu de dessus, écorce, aiguilles serrées) est dessiné au chargement : aucun fichier.
+export function makeTreeAtlas(anisotropy = 4) {
+  const S = 512, cv = document.createElement('canvas'); cv.width = cv.height = S; const c = cv.getContext('2d'), r = rng(77);
+  const BW = 384, cx = BW / 2, segs = [];
+  const seg = (x, y, ang, len, lw) => { const x1 = x + Math.sin(ang) * len, y1 = y - Math.cos(ang) * len; segs.push([x, y, x1, y1, ang, len, lw]); return [x1, y1]; };
+  seg(cx, 508, 0, 494, 4.5);
+  for (let s = 0.03; s < 0.975; s += 0.027) for (const side of [-1, 1]) {
+    const prof = s < 0.12 ? 0.5 + (s / 0.12) * 0.5 : Math.pow(1 - s, 0.72) * 1.02 + 0.02;
+    const len = 176 * prof * (0.86 + r() * 0.2), ang = side * ((62 - 24 * s) * Math.PI / 180 + (r() - 0.5) * 0.14);
+    const x0 = cx, y0 = 508 - (s + (side > 0 ? 0.012 : 0)) * 494;
+    seg(x0, y0, ang, len, 2.2);
+    for (let d = Math.max(14, len * 0.16); d < len * 0.86; d += 15 + r() * 5) for (const s2 of [-1, 1]) {
+      if (r() < 0.12) continue;
+      seg(x0 + Math.sin(ang) * d, y0 - Math.cos(ang) * d, ang + s2 * (0.55 + r() * 0.3), (len - d) * (0.3 + r() * 0.16) + 5, 1.4);
     }
-    for (let k = 0; k < 2 * L; k++) I.push(apex, ring[(k + 1) % (2 * L)], ring[k]);
+  }
+  c.lineCap = 'round';
+  const needles = (lw, pick, skip, lenK) => {
+    c.lineWidth = lw;
+    for (const [x0, y0, x1, y1, ang, len] of segs) for (let d = 1; d < len + 3; d += 2.1) {
+      const t = d / len, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
+      for (const sd of [-1, 1]) {
+        if (r() < skip) continue;
+        const a = ang + sd * (0.62 + r() * 0.42), L = (7.5 + r() * 5.5) * lenK * (t > 1 ? 0.7 : 1);
+        c.strokeStyle = pick(t); c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(a) * L, y - Math.cos(a) * L); c.stroke();
+      }
+    }
+  };
+  needles(3.0, () => '#0e1f15', 0, 1.08);
+  for (const [x0, y0, x1, y1, , , lw] of segs) { c.strokeStyle = '#2e2218'; c.lineWidth = lw; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); }
+  const MID = ['#1f3524', '#253f2a', '#2c4a2b', '#1a2f21', '#33522f'], TIP = ['#446534', '#52733c', '#5f7f45'];
+  needles(1.5, () => MID[(r() * MID.length) | 0], 0.15, 1);
+  needles(1.1, (t) => (t > 0.55 || r() < 0.2 ? TIP[(r() * TIP.length) | 0] : MID[4]), 0.62, 0.95);
+  // écorce (en haut à droite) et aiguilles serrées (en bas à droite, pour le cœur du houppier)
+  c.fillStyle = '#3a2d24'; c.fillRect(392, 0, 120, 256);
+  for (let i = 0; i < 420; i++) { c.strokeStyle = ['#2a1f18', '#4a3a2e', '#55463a', '#221a14', '#5d5146'][(r() * 5) | 0]; c.lineWidth = 0.8 + r() * 2.2; const x = 394 + r() * 116, y = r() * 256; c.beginPath(); c.moveTo(x, y); c.lineTo(x + (r() - 0.5) * 4, y + 8 + r() * 30); c.stroke(); }
+  c.fillStyle = '#16301f'; c.fillRect(392, 256, 120, 256);
+  for (let i = 0; i < 2600; i++) { c.strokeStyle = r() < 0.2 ? MID[(r() * 5) | 0] : ['#1a3622', '#203f27', '#12261a'][(r() * 3) | 0]; c.lineWidth = 1.3; const x = 394 + r() * 116, y = 258 + r() * 252, a = r() * 6.28; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(a) * 9, y + Math.cos(a) * 9); c.stroke(); }
+  // Les pixels transparents prennent la teinte moyenne des aiguilles : pas de liseré noir au filtrage ni dans les mipmaps.
+  const img = c.getImageData(0, 0, S, S), d = img.data; let n = 0, mr = 0, mg = 0, mb = 0;
+  for (let i = 0; i < d.length; i += 4) if ((i / 4) % S < BW && d[i + 3] > 200) { mr += d[i]; mg += d[i + 1]; mb += d[i + 2]; n++; }
+  mr /= n; mg /= n; mb /= n;
+  for (let i = 0; i < d.length; i += 4) { if (d[i + 3] < 12) { d[i] = mr; d[i + 1] = mg; d[i + 2] = mb; } else if (d[i + 3] < 255) { const a = d[i + 3] / 255; d[i] = d[i] * a + mr * (1 - a); d[i + 1] = d[i + 1] * a + mg * (1 - a); d[i + 2] = d[i + 2] * a + mb * (1 - a); } }
+  return coverageTexture(d, S, S, BW / S, anisotropy);
+}
+// Texture RGBA découpée par alpha, avec des mipmaps faits à la main : à chaque niveau l'alpha est rehaussé pour que la part de
+// pixels au-dessus du seuil reste celle du niveau 0 (sinon le feuillage s'amincit puis disparaît avec la distance).
+// frac : part de la largeur où l'alpha compte (le reste de l'atlas est opaque).
+function coverageTexture(d, W, H, frac, anisotropy) {
+  const THR = ALPHA_CUT * 255, cover = (a, w, h, k) => { const bw = Math.max(1, Math.round(w * frac)); let n = 0; for (let y = 0; y < h; y++) for (let x = 0; x < bw; x++) if (a[(y * w + x) * 4 + 3] * k > THR) n++; return n / (h * bw); };
+  const target = cover(d, W, H, 1), mips = [{ data: new Uint8Array(d), width: W, height: H }];
+  let prev = new Float32Array(d), w = W, h = H;
+  while (w > 1 || h > 1) {
+    const nw = Math.max(1, w >> 1), nh = Math.max(1, h >> 1), sx = w > 1 ? 1 : 0, sy = h > 1 ? 1 : 0, cur = new Float32Array(nw * nh * 4);
+    for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) for (let ch = 0; ch < 4; ch++) { const i = ((y << sy) * w + (x << sx)) * 4 + ch; cur[(y * nw + x) * 4 + ch] = (prev[i] + prev[i + 4 * sx] + prev[i + w * 4 * sy] + prev[i + (w * sy + sx) * 4]) / 4; }
+    let lo = 1, hi = 6; for (let it = 0; it < 12; it++) { const mid = (lo + hi) / 2; if (cover(cur, nw, nh, mid) < target) lo = mid; else hi = mid; }
+    const out = new Uint8Array(nw * nh * 4), bw = Math.max(1, Math.round(nw * frac));
+    for (let i = 0; i < nw * nh; i++) { out[i * 4] = cur[i * 4]; out[i * 4 + 1] = cur[i * 4 + 1]; out[i * 4 + 2] = cur[i * 4 + 2]; out[i * 4 + 3] = Math.min(255, cur[i * 4 + 3] * (i % nw < bw ? hi : 1)); }
+    mips.push({ data: out, width: nw, height: nh }); prev = cur; w = nw; h = nh;
+  }
+  const tex = new THREE.DataTexture(mips[0].data, W, H, THREE.RGBAFormat); tex.mipmaps = mips;
+  tex.colorSpace = THREE.SRGBColorSpace; tex.generateMipmaps = false; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter; tex.anisotropy = anisotropy; tex.needsUpdate = true;
+  return tex;
+}
+// Arbre entier vu de côté, rendu une fois au chargement à partir du modèle détaillé (couleur et ombrage propre, sans éclairage).
+// Sert aux arbres des versants : deux plans croisés, 4 triangles par arbre au lieu d'une centaine.
+const IMP = { x: 2.9, y0: -0.5, y1: 10.4 };
+function bakeImpostor(renderer, geo, atlas) {
+  const W = 256, H = 512, rt = new THREE.WebGLRenderTarget(W, H), scene = new THREE.Scene();
+  const cam = new THREE.OrthographicCamera(-IMP.x, IMP.x, IMP.y1, IMP.y0, 0.1, 30); cam.position.set(0, 0, 12); cam.lookAt(0, 0, 0);
+  // racine carrée en sortie : garde de la précision dans les verts sombres sur 8 bits
+  const mat = new THREE.ShaderMaterial({ uniforms: { map: { value: atlas } }, vertexColors: true, side: THREE.DoubleSide,
+    vertexShader: 'varying vec2 vUv; varying vec3 vC; void main() { vUv = uv; vC = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform sampler2D map; varying vec2 vUv; varying vec3 vC; void main() { vec4 t = texture2D(map, vUv); if (t.a < ${ALPHA_CUT.toFixed(2)}) discard; gl_FragColor = vec4(sqrt(t.rgb * vC), 1.0); }` });
+  scene.add(new THREE.Mesh(geo, mat));
+  const prevTarget = renderer.getRenderTarget(), prevColor = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
+  renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.render(scene, cam);
+  const d = new Uint8Array(W * H * 4); renderer.readRenderTargetPixels(rt, 0, 0, W, H, d);
+  renderer.setRenderTarget(prevTarget); renderer.setClearColor(prevColor, prevAlpha); rt.dispose(); mat.dispose();
+  const enc = (b) => { const l = (b / 255) ** 2; return 255 * (l <= 0.0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - 0.055); };
+  let n = 0, mr = 0, mg = 0, mb = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) { d[i] = enc(d[i]); d[i + 1] = enc(d[i + 1]); d[i + 2] = enc(d[i + 2]); d[i + 3] = 255; mr += d[i]; mg += d[i + 1]; mb += d[i + 2]; n++; } else d[i + 3] = 0;
+  mr /= n || 1; mg /= n || 1; mb /= n || 1;
+  for (let i = 0; i < d.length; i += 4) if (!d[i + 3]) { d[i] = mr; d[i + 1] = mg; d[i + 2] = mb; }
+  return coverageTexture(d, W, H, 1, 2);
+}
+function impostorGeometry() {
+  const P = [], N = [], U = [], C = [], I = [];
+  for (const [ax, az] of [[1, 0], [0, 1]]) {
+    const b = P.length / 3;
+    for (const [sx, y, u, v] of [[-1, IMP.y0, 0, 0], [1, IMP.y0, 1, 0], [-1, IMP.y1, 0, 1], [1, IMP.y1, 1, 1]]) { P.push(ax * sx * IMP.x, y, az * sx * IMP.x); N.push(ax * sx, 0.55, az * sx); U.push(u, v); C.push(0.8, 0.8, 0.8); } // teinte réglée à l'œil sur le niveau lointain
+    I.push(b, b + 1, b + 2, b + 2, b + 1, b + 3);
   }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); geo.setIndex(I);
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); geo.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); geo.setIndex(I);
   return geo;
 }
-export function makeTrees(count) {
-  const geo = pineGeometry();
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
-  const mesh = new THREE.InstancedMesh(geo, mat, count);
-  const r = rng(1234), m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-  const c = new THREE.Color(); const g = { x: 0, z: 0 }, bio = {};
-  let placed = 0, tries = 0;
-  while (placed < count && tries < count * 40) {
-    tries++;
-    const a = r() * Math.PI * 2, d = 24 + Math.pow(r(), 0.5) * (R_OPEN + 62 - 24);
-    const x = Math.cos(a) * d, z = Math.sin(a) * d;
-    gradient(x, z, g); if (Math.hypot(g.x, g.z) > (d > 150 ? 0.7 : 0.42)) continue;
-    // forêt par bosquets : le bruit décide où poussent les arbres
-    if (fbm(x * 0.035 + 77, z * 0.035 + 13, 3) < 0.5 && r() > 0.12) continue;
-    biome(x, z, bio); if (bio.lake > 0.12 || bio.desert > 0.3) continue;
-    const sc = 0.55 + r() * 0.6;
-    q.setFromAxisAngle(up, r() * 6.28); s.set(sc * (0.85 + r() * 0.3), sc * (0.9 + r() * 0.35), sc * (0.85 + r() * 0.3)); p.set(x, height(x, z) - 0.1, z);
-    m.compose(p, q, s); mesh.setMatrixAt(placed, m); colliders.add(x, z, 0.75 * sc + 0.2, 'tree', placed);
-    c.setRGB(0.8 + r() * 0.45, 0.85 + r() * 0.35, 0.7 + r() * 0.4); mesh.setColorAt(placed, c);
-    placed++;
+const ALPHA_CUT = 0.42, UV_BOUGH = 0.75, UV_BARK = [0.80, 0.03, 0.97, 0.47], UV_CORE = [0.80, 0.53, 0.97, 0.97];
+function spruceGeometry({ whorls, per, segs, coreK, coreG, wide, seed }) {
+  const r = rng(seed), P = [], N = [], U = [], C = [], I = [];
+  const H = 10, Y0 = 1.5;
+  const push = (x, y, z, nx, ny, nz, u, v, g) => { P.push(x, y, z); const l = Math.hypot(nx, ny, nz) || 1; N.push(nx / l, ny / l, nz / l); U.push(u, v); C.push(g, g, g); return P.length / 3 - 1; };
+  const radius = (u) => 2.3 * Math.pow(1 - u, 0.8) + 0.2;
+  // tronc
+  const TS = 6;
+  for (let k = 0; k <= TS; k++) { const a = (k / TS) * 6.2832, ca = Math.cos(a), sa = Math.sin(a), u = UV_BARK[0] + (UV_BARK[2] - UV_BARK[0]) * (k / TS);
+    push(ca * 0.24, -0.5, sa * 0.24, ca, 0, sa, u, UV_BARK[3], 0.85); push(ca * 0.04, H - 0.6, sa * 0.04, ca, 0, sa, u, UV_BARK[1], 0.6); }
+  for (let k = 0; k < TS; k++) { const a = k * 2, b = a + 2; I.push(a, a + 1, b, b, a + 1, b + 1); }
+  // cœur du houppier : cônes sombres en étoile, opaques (on ne voit pas à travers l'arbre)
+  const CS = 8, CT = Math.max(2, Math.round(whorls / 4));
+  for (let t = 0; t < CT; t++) {
+    const u0 = t / CT, y = Y0 + 0.5 + u0 * (H - Y0 - 1.2), R = radius(u0) * coreK, top = y + (H - Y0) / CT * 1.5, rot = r() * 6.28;
+    const apex = push(0, Math.min(top, H - 0.15), 0, 0, 1, 0, (UV_CORE[0] + UV_CORE[2]) / 2, UV_CORE[1], coreG * 1.15), ring = [];
+    for (let k = 0; k < CS; k++) { const a = rot + (k / CS) * 6.2832, rr = R * (k % 2 ? 0.7 : 1.05), ca = Math.cos(a), sa = Math.sin(a);
+      ring.push(push(ca * rr, y - (k % 2 ? 0 : 0.25), sa * rr, ca, 0.7, sa, UV_CORE[0] + (UV_CORE[2] - UV_CORE[0]) * (k / CS), UV_CORE[3], coreG)); }
+    for (let k = 0; k < CS; k++) I.push(apex, ring[(k + 1) % CS], ring[k]);
   }
-  mesh.count = placed; mesh.instanceMatrix.needsUpdate = true; if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  mesh.castShadow = false; mesh.receiveShadow = false; mesh.computeBoundingSphere();
-  return mesh;
+  // rameaux : carte en toit (arête au centre, bords tombants), qui part du tronc, monte un peu puis retombe
+  // sections le long du rameau : position (0 = tronc, 1 = pointe) et demi-largeur, d'après le contour dessiné dans l'atlas
+  const KT = segs >= 4 ? [0, 0.12, 0.3, 0.66, 1] : [0, 0.3, 1], KW = segs >= 4 ? [0.46, 0.74, 0.97, 0.64, 0.22] : [0.5, 0.97, 0.22];
+  segs = KT.length - 1;
+  const bough = (y, a, L, up, droop, shade, tilt) => {
+    const ca = Math.cos(a), sa = Math.sin(a), tx = -sa, tz = ca, W = L * wide, base = P.length / 3;
+    for (let j = 0; j <= segs; j++) {
+      const t = KT[j], hw = KW[j], d = L * (0.04 + 0.96 * t), yy = y + L * (up * t - droop * t * t) + 0.06 * L * Math.max(0, t - 0.8) * 5 * 0.2;
+      const g = shade * (0.42 + 0.58 * Math.pow(t, 0.7)), w = W * hw, drop = Math.sin(tilt) * w, ww = Math.cos(tilt) * w, du = (UV_BOUGH / 2) * hw;
+      const ny = 0.4 + 0.4 * t, v = 0.99 - 0.965 * t; // normales surtout radiales : un côté de l'arbre au soleil, l'autre à l'ombre
+      push(ca * d - tx * ww, yy - drop, sa * d - tz * ww, ca - tx * 0.5, ny * 0.8, sa - tz * 0.5, UV_BOUGH / 2 - du, v, g * 0.9);
+      push(ca * d, yy, sa * d, ca, ny, sa, UV_BOUGH / 2, v, g);
+      push(ca * d + tx * ww, yy - drop, sa * d + tz * ww, ca + tx * 0.5, ny * 0.8, sa + tz * 0.5, UV_BOUGH / 2 + du, v, g * 0.9);
+    }
+    for (let j = 0; j < segs; j++) { const b = base + j * 3; I.push(b, b + 1, b + 3, b + 3, b + 1, b + 4, b + 1, b + 2, b + 4, b + 4, b + 2, b + 5); }
+  };
+  for (let i = 0; i < whorls; i++) {
+    const u = i / (whorls - 1), y = Y0 + Math.pow(u, 0.92) * (H - Y0 - 0.9), R = radius(u), n = Math.max(3, Math.round(per * (1 - 0.3 * u))), rot = r() * 6.2832;
+    for (let k = 0; k < n; k++) bough(y + (r() - 0.5) * 0.25, rot + ((k + (r() - 0.5) * 0.5) / n) * 6.2832, R * (0.82 + r() * 0.34), 0.06 + 0.42 * u, 0.5 * (1 - u) + 0.14, (0.78 + 0.22 * u) * (0.86 + r() * 0.24), 0.42 + r() * 0.25);
+  }
+  // flèche : deux cartes verticales croisées
+  for (const a of [0.4, 1.97]) { const ca = Math.cos(a) * 0.3, sa = Math.sin(a) * 0.3, b = P.length / 3;
+    push(-ca, H - 1.1, -sa, -ca, 0.6, -sa, 0.1, 0.5, 0.9); push(ca, H - 1.1, sa, ca, 0.6, sa, UV_BOUGH - 0.1, 0.5, 0.9); push(-ca * 0.3, H + 0.25, -sa * 0.3, 0, 1, 0, 0.25, 0.03, 1); push(ca * 0.3, H + 0.25, sa * 0.3, 0, 1, 0, UV_BOUGH - 0.25, 0.03, 1);
+    I.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); geo.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); geo.setIndex(I);
+  return geo;
 }
-// Seuls les arbres proches de la voiture projettent une ombre : un petit mesh « ombre seule » (aucune couleur, aucune profondeur écrites) est mis à jour autour d'elle.
-export function makeTreeCasters(trees, max = 170) {
-  const m = new THREE.InstancedMesh(trees.geometry, new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false }), max);
-  m.castShadow = true; m.frustumCulled = false; m.count = 0; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.renderOrder = -5;
-  m.userData.max = max; return m;
+// Géométrie d'ombre : étages pleins en étoile, aux cotes de l'épicéa.
+function spruceShadowGeometry() {
+  const r = rng(4242), P = [], I = [];
+  for (let k = 0; k < 5; k++) { const a = (k / 5) * 6.2832; P.push(Math.cos(a) * 0.22, -0.3, Math.sin(a) * 0.22, Math.cos(a) * 0.1, 3, Math.sin(a) * 0.1); }
+  for (let k = 0; k < 5; k++) { const a = k * 2, b = ((k + 1) % 5) * 2; I.push(a, a + 1, b, b, a + 1, b + 1); }
+  const TIERS = 6, L = 7;
+  for (let t = 0; t < TIERS; t++) {
+    const u = t / (TIERS - 1), y = 1.3 + u * 7.2, R = (2.3 * Math.pow(1 - u, 0.8) + 0.25) * (0.9 + r() * 0.2), rot = r() * 6.2832, apex = P.length / 3; P.push(0, Math.min(10.2, y + 2.4), 0);
+    for (let k = 0; k < 2 * L; k++) { const a = rot + (k / (2 * L)) * 6.2832, rr = R * (k % 2 ? 0.55 : 1); P.push(Math.cos(a) * rr, y - (k % 2 ? 0 : 0.5), Math.sin(a) * rr); }
+    for (let k = 0; k < 2 * L; k++) I.push(apex, apex + 1 + ((k + 1) % (2 * L)), apex + 1 + k);
+  }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setIndex(I); return geo;
 }
-export function updateTreeCasters(c, trees, x, z, range = 72) {
-  const src = trees.instanceMatrix.array, dst = c.instanceMatrix.array, r2 = range * range; let n = 0;
-  for (let i = 0; i < trees.count && n < c.userData.max; i++) { const dx = src[i * 16 + 12] - x, dz = src[i * 16 + 14] - z; if (dx * dx + dz * dz < r2) { dst.set(src.subarray(i * 16, i * 16 + 16), n * 16); n++; } }
-  c.count = n; c.instanceMatrix.needsUpdate = true;
+// Matériau des arbres. near = true : niveau de détail proche. Les deux niveaux se relaient par tramage selon la distance de
+// l'arbre à la caméra (uLod = début et fin du fondu). De près, le feuillage s'efface aussi par tramage contre la caméra et dans
+// le couloir caméra -> voiture (uCarV, position de la voiture dans le repère de la caméra) : un arbre ne masque jamais la voiture.
+// Éclairage calculé par sommet (soleil ou lune enveloppant, ciel, phares) : le fragment ne fait qu'une lecture de texture, ce qui
+// compte car le feuillage se recouvre beaucoup. main.js remplit shared (mêmes valeurs que l'herbe).
+function treeMaterial(atlas, near, shared, a2c) {
+  return new THREE.ShaderMaterial({
+    uniforms: { map: { value: atlas }, ...shared }, vertexColors: true, side: THREE.DoubleSide, alphaToCoverage: a2c,
+    defines: { ALPHA_CUT: ALPHA_CUT.toFixed(2), ...(near ? { NEAR_LOD: 1 } : {}), ...(a2c ? { A2C: 1 } : {}) },
+    vertexShader: /* glsl */ `
+      uniform vec2 uLod; uniform vec3 uSunDir, uSunCol, uAmb, uHeadCol; uniform vec3 uHeadPos[2]; uniform vec3 uHeadDir[2]; uniform float uFogD;
+      varying vec2 vUv; varying vec3 vCol; varying float vFog; varying float vLod; varying vec3 vPv;
+      void main() {
+        vec4 wp = instanceMatrix * vec4(position, 1.0);
+        vec3 n = normalize(mat3(instanceMatrix) * normal);
+        vLod = smoothstep(uLod.x, uLod.y, distance(instanceMatrix[3].xz, cameraPosition.xz));
+        vec4 mv = viewMatrix * wp; vPv = mv.xyz; vUv = uv;
+        gl_Position = projectionMatrix * mv;
+        #ifdef NEAR_LOD
+          if (vLod > 0.998) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        #else
+          if (vLod < 0.002) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        #endif
+        // soleil enveloppant (le feuillage laisse passer un peu de lumière), ciel plus fort vers le haut
+        vec3 light = uAmb * (0.5 + 0.5 * n.y) + uSunCol * max(dot(n, uSunDir) * 0.8 + 0.2, 0.0);
+        if (uHeadCol.r > 0.0) for (int i = 0; i < 2; i++) {
+          vec3 L = uHeadPos[i] - wp.xyz; float d = length(L); L /= d;
+          float cone = smoothstep(0.896, 0.985, dot(-L, uHeadDir[i])), q = min(d / 130.0, 1.0); q *= q;
+          light += uHeadCol * cone * pow(max(d, 0.5), -1.3) * (1.0 - q * q) * max(dot(n, L) * 0.7 + 0.3, 0.0);
+        }
+        vCol = color * instanceColor * light * 1.2;
+        float dist = length(mv.xyz); vFog = 1.0 - exp(-uFogD * uFogD * dist * dist);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D map; uniform vec3 uFog, uCarV;
+      varying vec2 vUv; varying vec3 vCol; varying float vFog; varying float vLod; varying vec3 vPv;
+      void main() {
+        vec4 t = texture2D(map, vUv);
+        float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        #ifdef NEAR_LOD
+          float tc = dot(vPv, uCarV) / dot(uCarV, uCarV);
+          float tube = (1.0 - smoothstep(1.5, 3.2, length(vPv - uCarV * clamp(tc, 0.0, 1.0)))) * (1.0 - smoothstep(0.82, 1.0, tc));
+          if (ign >= (1.0 - vLod) * (1.0 - tube) * smoothstep(1.8, 4.2, length(vPv))) discard;
+        #else
+          if (ign >= vLod) discard;
+        #endif
+        #ifdef A2C
+          float a = clamp((t.a - ALPHA_CUT) / max(fwidth(t.a), 0.0001) + 0.5, 0.0, 1.0); if (a < 0.02) discard; // contour net d'un pixel : pleine couverture à l'intérieur, même de loin
+        #else
+          float a = 1.0; if (t.a < ALPHA_CUT) discard;
+        #endif
+        gl_FragColor = vec4(t.rgb * vCol, a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFog, vFog); // brume après le tone mapping, comme three.js le fait pour le sol (sinon les arbres blanchissent plus vite que lui)
+      }`,
+  });
+}
+// Forêt : arbres de la plaine (collisions, mêmes emplacements qu'avant) + forêt des versants et des crêtes (hors d'atteinte, sans
+// collision). main.js appelle update() avec la caméra : les arbres proches passent en niveau détaillé, et ceux qui entourent le
+// centre d'intérêt projettent une ombre.
+export class Forest {
+  constructor({ renderer, count, hillCount, hillSteps, nearMax = 220, casterMax = 170, a2c = false, anisotropy = 4 }) {
+    const atlas = makeTreeAtlas(anisotropy);
+    this.shared = { uLod: { value: new THREE.Vector2(50, 60) }, uCarV: { value: new THREE.Vector3(0, 0, 1) },
+      uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color(1, 1, 1) }, uAmb: { value: new THREE.Color(0.3, 0.3, 0.3) }, uFog: { value: new THREE.Color() }, uFogD: { value: 0.003 },
+      uHeadCol: { value: new THREE.Color(0, 0, 0) }, uHeadPos: { value: [new THREE.Vector3(), new THREE.Vector3()] }, uHeadDir: { value: [new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, 1)] } };
+    const farGeo = spruceGeometry({ whorls: 5, per: 4, segs: 2, coreK: 0.66, coreG: 0.8, wide: 0.56, seed: 11 });
+    const nearGeo = spruceGeometry({ whorls: 12, per: 6, segs: 4, coreK: 0.5, coreG: 0.55, wide: 0.44, seed: 5 });
+    const hillGeo = impostorGeometry(), hillMat = treeMaterial(bakeImpostor(renderer, nearGeo, atlas), false, this.shared, a2c);
+    const farMat = treeMaterial(atlas, false, this.shared, a2c), nearMat = treeMaterial(atlas, true, this.shared, a2c);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+    const g = { x: 0, z: 0 }, bio = {};
+    // plaine : même tirage qu'avant (emplacements et rayons de collision inchangés), arbres plus grands
+    const r = rng(1234); this.trees = new THREE.InstancedMesh(farGeo, farMat, count);
+    let placed = 0, tries = 0;
+    while (placed < count && tries < count * 40) {
+      tries++;
+      const a = r() * Math.PI * 2, d = 24 + Math.pow(r(), 0.5) * (R_OPEN + 62 - 24);
+      const x = Math.cos(a) * d, z = Math.sin(a) * d;
+      if (slopeV6(x, z) > (d > 150 ? 0.7 : 0.42)) continue; // pente de l'ancien relief : le tirage, donc les emplacements, ne changent pas
+      if (fbm(x * 0.035 + 77, z * 0.035 + 13, 3) < 0.5 && r() > 0.12) continue; // forêt par bosquets
+      biome(x, z, bio); if (bio.lake > 0.12 || bio.desert > 0.3) continue;
+      const sc = 0.55 + r() * 0.6, k = 0.72 + (sc - 0.55) * 1.2, ry = r() * 6.28, s1 = r(), s2 = r(), s3 = r(), c1 = r(), c2 = r(), c3 = r();
+      if (d > R_OPEN) { gradient(x, z, g); if (Math.hypot(g.x, g.z) > 0.8) continue; }
+      if (bio.desert > 0.02) continue; // pas d'épicéa au bord des dunes
+      q.setFromAxisAngle(up, ry); s.set(k * (0.88 + s1 * 0.24), k * (0.9 + s2 * 0.3), k * (0.88 + s3 * 0.24)); p.set(x, height(x, z) - 0.1, z);
+      m.compose(p, q, s); this.trees.setMatrixAt(placed, m); colliders.add(x, z, 0.3 * k + 0.12, 'tree', placed); // tronc (0,24 m x échelle) + marge : plus de mur invisible sous les branches
+      c.setRGB(0.84 + c1 * 0.3, 0.86 + c2 * 0.26, 0.8 + c3 * 0.3); this.trees.setColorAt(placed, c);
+      placed++;
+    }
+    this.trees.count = placed; this.trees.userData.max = placed;
+    // versants et crêtes, au-delà de la limite de la voiture
+    const r2 = rng(808), hm = [], steps = hillSteps || [hillCount]; this.hill = new THREE.InstancedMesh(hillGeo, hillMat, hillCount);
+    placed = 0; tries = 0;
+    while (placed < hillCount && tries < hillCount * 40) {
+      tries++;
+      const a = r2() * Math.PI * 2, d = 206 + Math.pow(r2(), 1.25) * 255, x = Math.cos(a) * d, z = Math.sin(a) * d, h = height(x, z);
+      if (fbm(x * 0.021 + 7, z * 0.021 + 3, 3) < 0.4 && r2() > 0.1) continue;
+      if (h > 150 + 50 * vnoise(x * 0.02, z * 0.02)) continue; // limite des arbres
+      gradient(x, z, g); if (Math.hypot(g.x, g.z) > 1.7) continue;
+      const k = 0.85 + r2() * 0.75 + (d > 300 ? 0.25 : 0);
+      q.setFromAxisAngle(up, r2() * 6.28); s.set(k, k * (0.9 + r2() * 0.3), k); p.set(x, h - 0.3, z); m.compose(p, q, s);
+      const v = 0.8 + r2() * 0.3; c.setRGB(v * (0.92 + r2() * 0.16), v, v * (0.9 + r2() * 0.2));
+      hm.push({ d, g: steps.findIndex((n) => placed < n), m: m.toArray(), c: c.toArray() });
+      if (d < 224 && placed < steps[0]) colliders.add(x, z, 0.3 * k + 0.12, 'tree', -1); // au bord de la zone atteignable : tronc solide (arbres présents à tous les niveaux)
+      placed++;
+    }
+    // rangés par niveau de qualité (préfixes), puis du centre vers l'extérieur : à peu près d'avant en arrière vu de la plaine
+    hm.sort((a, b) => a.g - b.g || a.d - b.d).forEach((t, i) => { this.hill.instanceMatrix.array.set(t.m, i * 16); this.hill.setColorAt(i, c.fromArray(t.c)); });
+    this.hill.count = placed; this.hill.userData.max = placed;
+    for (const im of [this.trees, this.hill]) { im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true; im.castShadow = false; im.receiveShadow = false; im.frustumCulled = false; }
+    this.near = new THREE.InstancedMesh(nearGeo, nearMat, nearMax); this.near.count = 0; this.near.frustumCulled = false;
+    this.near.renderOrder = -3; this.trees.renderOrder = -2; this.hill.renderOrder = -1; // du plus proche au plus lointain, avant le sol
+    this.near.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.near.setColorAt(0, c); this.near.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.casters = new THREE.InstancedMesh(spruceShadowGeometry(), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false }), casterMax);
+    this.casters.castShadow = true; this.casters.frustumCulled = false; this.casters.count = 0; this.casters.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.casters.renderOrder = -5;
+    this.nearMax = nearMax; this.range = 62; this.cand = [];
+    this.group = new THREE.Group(); this.group.name = 'forest'; this.group.add(this.trees, this.hill, this.near, this.casters);
+  }
+  setTier(count, hillCount, nearMax, range) {
+    this.trees.count = Math.min(this.trees.userData.max, count); this.hill.count = Math.min(this.hill.userData.max, hillCount);
+    this.nearMax = Math.min(this.near.instanceMatrix.count, nearMax); this.range = range;
+  }
+  // cam : position de la caméra ; fx, fz : centre des ombres. À appeler quelques fois par seconde.
+  update(cam, fx, fz) {
+    const MARGIN = 12, cand = this.cand, sel = (this.range + MARGIN) ** 2; cand.length = 0;
+    for (const im of [this.trees, this.hill]) { const a = im.instanceMatrix.array; for (let i = 0; i < im.count; i++) { const dx = a[i * 16 + 12] - cam.x, dz = a[i * 16 + 14] - cam.z, d2 = dx * dx + dz * dz; if (d2 < sel) cand.push({ im, i, d2 }); } }
+    let R1 = this.range; cand.sort((a, b) => a.d2 - b.d2);
+    if (cand.length > this.nearMax) { R1 = Math.max(14, Math.sqrt(cand[this.nearMax].d2) - MARGIN); cand.length = this.nearMax; }
+    this.shared.uLod.value.set(R1 - 4, R1);
+    const dm = this.near.instanceMatrix.array, dc = this.near.instanceColor.array;
+    cand.forEach(({ im, i }, n) => { dm.set(im.instanceMatrix.array.subarray(i * 16, i * 16 + 16), n * 16); dc.set(im.instanceColor.array.subarray(i * 3, i * 3 + 3), n * 3); });
+    this.near.count = cand.length; this.near.instanceMatrix.needsUpdate = true; this.near.instanceColor.needsUpdate = true;
+    // ombres : arbres autour du centre d'intérêt
+    const src = this.trees.instanceMatrix.array, dst = this.casters.instanceMatrix.array, max = this.casters.instanceMatrix.count; let n = 0;
+    for (let i = 0; i < this.trees.count && n < max; i++) { const dx = src[i * 16 + 12] - fx, dz = src[i * 16 + 14] - fz; if (dx * dx + dz * dz < 72 * 72) { dst.set(src.subarray(i * 16, i * 16 + 16), n * 16); n++; } }
+    this.casters.count = n; this.casters.instanceMatrix.needsUpdate = true;
+  }
 }
 // --- Rochers : six rochers moussus (Poly Haven, CC0) instanciés. Les emplacements et les collisions sont fixés tout de suite
 // (même tirage qu'avant) ; les maillages arrivent quand decor/rocks.glb est chargé.

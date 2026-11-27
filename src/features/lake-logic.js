@@ -1,7 +1,7 @@
 // Lac : règles sans rendu (géographie de la rive, physique de la barque, déroulé de la pêche). Testable sous node.
 
 export const PIER = { angle: (105 * Math.PI) / 180, len: 9.19, half: 1.25, module: 3.39, step: 2.9 };
-export const BOAT = { half: 1.7, beam: 0.45, draft: 0.19, minDepth: 0.3, maxSpeed: 2.6 };
+export const BOAT = { half: 1.7, beam: 0.45, draft: 0.23, minDepth: 0.3, maxSpeed: 2.6 };
 export const STILL_SPEED = 0.35; // en dessous, on peut pêcher (m/s)
 
 // Rive, ponton et mouillage, calculés à partir du relief (une seule source de vérité : terrain.height).
@@ -92,28 +92,54 @@ export function confine(b, geo) {
     if (!moved) break;
   }
 }
-// Peut-on descendre à terre depuis ici ? (près du ponton ou de la berge, presque à l'arrêt)
-export function canStepAshore(b, geo) {
-  if (Math.hypot(b.vx, b.vz) > 1.2) return false;
-  if (pierNearest(geo.pier, b.x, b.z).d < PIER.half + 1.6) return true;
-  for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; if (geo.depth(b.x + Math.cos(a) * 4.6, b.z + Math.sin(a) * 4.6) < 0.15) return true; } // berge en pente douce : la coque touche loin du bord
-  return false;
-}
-// Peut-on embarquer ? Voiture presque à l'arrêt (le frein à main du jeu finit de l'immobiliser), près de la barque ou (si elle est amarrée) du pied du ponton.
-export function canBoard(car, boat, geo) {
+// ---------------------------------------------------------------- Embarquer / débarquer
+// Quand personne n'est à bord, la barque est toujours à son amarrage : débarquer, d'où que ce soit, ramène barque et voiture au ponton.
+
+// La barque est-elle au ponton ? (choisit seulement le libellé du bouton)
+export function nearPier(boat, geo) { return pierNearest(geo.pier, boat.x, boat.z).d < PIER.half + 3; }
+
+// Peut-on embarquer ? Voiture presque à l'arrêt (le frein à main du jeu finit de l'immobiliser), près du ponton ou de la barque amarrée.
+export function canBoard(car, geo) {
   if (Math.abs(car.speed) > 2) return false;
-  if (Math.hypot(car.x - boat.x, car.z - boat.z) < 9) return true;
-  const moored = Math.hypot(boat.x - geo.mooring.x, boat.z - geo.mooring.z) < 3;
-  return moored && Math.hypot(car.x - geo.pier.x, car.z - geo.pier.z) < 13;
+  return pierNearest(geo.pier, car.x, car.z).d < 11 || Math.hypot(car.x - geo.mooring.x, car.z - geo.mooring.z) < 9;
+}
+
+// Place où la voiture est reposée au débarquement : à terre, derrière le pied du ponton, le capot vers le lac.
+// blocked(x, z) : un obstacle occupe ce point.
+export function parkingSpot(geo, blocked = () => false) {
+  const { pier, depth } = geo;
+  const at = (back, side) => ({ x: pier.x - pier.dx * back + pier.dz * side, z: pier.z - pier.dz * back - pier.dx * side, yaw: pier.yaw });
+  for (const back of [4.8, 5.8, 6.8, 8]) for (const side of [0, 1.8, -1.8, 3.6, -3.6]) {
+    const p = at(back, side), free = [2, 0, -2].every((l) => { const x = p.x + pier.dx * l, z = p.z + pier.dz * l; return depth(x, z) < 0 && !blocked(x, z); });
+    if (free) return p;
+  }
+  return at(4.8, 0);
+}
+
+// Court fondu au noir : update(dt) rend l'opacité, `swap` (une seule fois, écran noir : déplacer) et `done`.
+export function makeFade({ out = 0.25, hold = 0.4, back = 0.35 } = {}) {
+  let t = 0, swapped = false;
+  return {
+    update(dt) {
+      t += dt;
+      const swap = !swapped && t >= out;
+      if (swap) swapped = true;
+      const opacity = t < out ? t / out : t < out + hold ? 1 : Math.max(0, 1 - (t - out - hold) / back);
+      return { opacity, swap, done: t >= out + hold + back };
+    },
+  };
 }
 
 // ---------------------------------------------------------------- Pêche
+// back, belly, fins : couleurs du poisson montré (dos sombre, flancs plus clairs : il doit se lire d'un coup d'œil)
 export const SPECIES = [
-  { name: 'perch', min: 18, max: 36, weight: 4, deep: 1.3, tint: '#8f9e2c' },
-  { name: 'roach', min: 12, max: 28, weight: 3, deep: 1.1, tint: '#c4c9cf' },
-  { name: 'carp', min: 30, max: 62, weight: 2, deep: 1.5, tint: '#c78d28' },
-  { name: 'trout', min: 24, max: 46, weight: 2, deep: 1, tint: '#c07a58' },
+  { name: 'perch', min: 18, max: 36, weight: 4, deep: 1.3, back: '#2f4016', belly: '#bda32e', fins: '#b8430f' },
+  { name: 'roach', min: 12, max: 28, weight: 3, deep: 1.15, back: '#1f3644', belly: '#6f8a99', fins: '#b03420' },
+  { name: 'carp', min: 30, max: 62, weight: 2, deep: 1.45, back: '#4a300a', belly: '#b9801c', fins: '#7a4210' },
+  { name: 'trout', min: 24, max: 46, weight: 2, deep: 1.05, back: '#333a1c', belly: '#b35f55', fins: '#6e4a22' },
 ];
+// longueur affichée (m) d'un poisson de `cm` centimètres : agrandie pour se lire, bornée pour tenir dans les bras
+export const shownLength = (cm) => Math.max(0.62, Math.min(0.95, cm * 0.02));
 export function pickFish(rnd = Math.random) {
   let r = rnd() * SPECIES.reduce((s, f) => s + f.weight, 0), sp = SPECIES[0];
   for (const f of SPECIES) { r -= f.weight; if (r < 0) { sp = f; break; } }

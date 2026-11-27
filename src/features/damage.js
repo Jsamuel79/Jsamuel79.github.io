@@ -1,20 +1,27 @@
 // Casse de la voiture : bosses et rayures, optiques et vitres brisées, pièces qui pendent puis tombent, fumée, effet sur la conduite.
 //
 // Écoute : 'impact' { strength 0..1, x, z } (x, z : point de contact monde ; s'il vaut le centre de la voiture, le côté est
-//   déduit de l'obstacle voisin puis du changement de vitesse), 'landing' { strength }, 'reset' (réparation complète).
+//   déduit de l'obstacle voisin puis du changement de vitesse), 'landing' { strength } (bornée par la vitesse de chute
+//   car.vyAir : un petit saut ne rejoue pas la réception précédente), 'reset' (réparation complète).
+// Lisible depuis la caméra de conduite : capot qui se soulève (compartiment moteur : damage-engine.js), coffre et pare-chocs
+//   arrière qui sautent, montants et ailes arrière pliés, éclats et vapeur au-dessus du toit.
+// Pièces tombées : damage-debris.js (appui sur les vrais sommets, troncs et rochers, lac, ponton).
 // Écrit pour la physique : car.power (1 neuf .. 0.35) et car.pull (-1..1, positif = tire à gauche, même signe que inp.steer).
 //
 // Repères : les pièces du GLB n'ont qu'une translation et une échelle uniforme (attributs quantifiés int16). Tout se calcule dans
 // le repère « carrosserie » (parent des pièces : +z avant, +x gauche, y haut). On ne déforme jamais la géométrie d'origine mais
 // une copie Float32, faite à la première bosse ; la réparation remet l'originale et libère la copie.
 import * as THREE from 'three';
+import { makeBody, stepDebris, objectPosition, liftOf, pierSpace } from './damage-debris.js';
+import { makeEngineBay, disposeEngineBay } from './damage-engine.js';
+import { makeGeography, PIER } from './lake-logic.js';
 
 const HX = 0.98, HZ = 2.3; // demi-encombrement de la carrosserie (m)
-const MIN_HIT = 0.17;      // en dessous (~2,4 m/s), rien
+const MIN_HIT = 0.22;      // en dessous (~3 m/s, 11 km/h), rien : un frôlement ou une manœuvre n'abîme pas
 const COOLDOWN = 0.4;      // s : un même choc peut être signalé plusieurs images de suite
 const MAX_DENT = 0.22;     // déplacement cumulé maximal d'un sommet (m)
 const CRUSH = 0.9;         // profondeur sur laquelle une bosse s'amortit (m) ; > MAX_DENT : les tôles superposées ne se croisent pas
-const MAX_DEBRIS = 6, SHARDS = 220, SMOKE = 90;
+const MAX_DEBRIS = 6, SHARDS = 320, SMOKE = 150;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 // reach : portée autour de l'impact (m) ; link : part transmise par toute la zone (la tôle porte le choc loin du point touché) ;
@@ -29,8 +36,8 @@ const RULES = {
   quarter_window_L: { kind: 'glass', reach: 1.2, a: 0.25, b: 0.7 }, quarter_window_R: { kind: 'glass', reach: 1.2, a: 0.25, b: 0.7 },
   bumper_front: { kind: 'bumper', reach: 0.8, link: { front: 0.85 }, a: 0.45, b: 1.05 },
   bumper_rear: { kind: 'bumper', reach: 0.8, link: { rear: 0.85 }, a: 0.45, b: 1.05 },
-  hood: { kind: 'lid', reach: 0.8, link: { front: 0.6 }, a: 0.5, b: 1.55, open: -0.13, hinge: 'min', fly: 3.5 },
-  trunk: { kind: 'lid', reach: 0.8, link: { rear: 0.6 }, a: 0.55, b: 1.65, open: 0.2, hinge: 'max', fly: 2.5 },
+  hood: { kind: 'lid', reach: 0.8, link: { front: 0.6 }, a: 0.5, b: 1.55, open: -0.42, hinge: 'min', fly: 3.5 },
+  trunk: { kind: 'lid', reach: 0.8, link: { rear: 0.6, front: 0.3 }, a: 0.55, b: 1.65, open: 0.32, hinge: 'max', fly: 2.5 },
   door_L: { kind: 'door', reach: 0.9, a: 0.7, b: 1.4 }, door_R: { kind: 'door', reach: 0.9, a: 0.7, b: 1.4 },
 };
 
@@ -56,12 +63,19 @@ export function drive(zones, pullAcc) {
   return { power, pull };
 }
 
+// Réception : la force annoncée est bornée par la vitesse de chute réelle (car.landing garde l'ancienne valeur après un
+// décollement trop bref pour compter comme un saut).
+export function landingStrength(strength, vyAir) {
+  const s = clamp(+strength || 0, 0, 1);
+  return typeof vyAir === 'number' ? Math.min(s, clamp((-vyAir - 1.5) / 8 + 0.05, 0, 1)) : s;
+}
+
 // Bruit continu : les sommets confondus de deux pièces bougent ensemble (pas de fente qui s'ouvre au hasard).
 const noise = (x, y, z) => Math.sin(x * 7.3 + y * 3.1 + z * 2.7) * Math.sin(y * 8.9 - z * 6.1 + x * 3.3);
 
 // ---------------------------------------------------------------- Géométrie
-const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
-const _e = new THREE.Euler(), _m = new THREE.Matrix4(), _s = new THREE.Vector3(), _col = new THREE.Color(), UP = new THREE.Vector3(0, 1, 0);
+const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _q = new THREE.Quaternion();
+const _e = new THREE.Euler(), _m = new THREE.Matrix4(), _s = new THREE.Vector3(), _col = new THREE.Color();
 
 function toFloat(attr, size = attr.itemSize) {
   const a = new Float32Array(attr.count * size), get = ['getX', 'getY', 'getZ', 'getW'];
@@ -98,17 +112,17 @@ export function dentWeight(hit, y, R, px, py, pz) {
   return w * w * (3 - 2 * w) * (1 - Math.max(0, s) / CRUSH);
 }
 
-// Bosse : les sommets proches du point touché sont repoussés vers l'intérieur, un peu froissés et salis.
-function dent(rec, hit, y, R, depth) {
-  if (rec.box.distanceToPoint(_v.set(hit.x, y, hit.z)) > R + CRUSH) return;
+// Déplace les sommets de poids non nul dans la direction (nx, ny, nz), un peu froissés et salis.
+function deform(rec, center, reach, weight, nx, ny, nz, depth) {
+  if (rec.box.distanceToPoint(center) > reach) return;
   makeDeformable(rec);
-  const { geo, car, rest, normals } = rec.dented, pos = geo.attributes.position, col = rec.paint ? geo.attributes.color : null;
+  const { geo, car, rest } = rec.dented, pos = geo.attributes.position, col = rec.paint ? geo.attributes.color : null;
   let touched = false;
   for (let i = 0; i < pos.count; i++) {
-    const k = i * 3, rx = rest[k], ry = rest[k + 1], rz = rest[k + 2], w = dentWeight(hit, y, R, rx, ry, rz);
+    const k = i * 3, rx = rest[k], ry = rest[k + 1], rz = rest[k + 2], w = weight(rx, ry, rz);
     if (w <= 0.001) continue;
     const n1 = noise(rx, ry, rz), n2 = noise(rz * 1.3, rx * 1.3, ry * 1.3), push = depth * w * (1 + 0.28 * n1);
-    let dx = car[k] - rx + hit.nx * push, dy = car[k + 1] - ry + depth * w * 0.16 * n2, dz = car[k + 2] - rz + hit.nz * push;
+    let dx = car[k] - rx + nx * push, dy = car[k + 1] - ry + ny * push + depth * w * 0.16 * n2, dz = car[k + 2] - rz + nz * push;
     const len = Math.hypot(dx, dy, dz);
     if (len > MAX_DENT) { const s = MAX_DENT / len; dx *= s; dy *= s; dz *= s; }
     car[k] = rx + dx; car[k + 1] = ry + dy; car[k + 2] = rz + dz;
@@ -120,7 +134,14 @@ function dent(rec, hit, y, R, depth) {
     touched = true;
   }
   if (!touched) return;
+  rec.dented.dirty = true;
   pos.needsUpdate = true; if (col) col.needsUpdate = true;
+}
+// Normales et volumes englobants, une seule fois par choc après tous les enfoncements.
+function finishDents(rec) {
+  if (!rec.dented?.dirty) return;
+  rec.dented.dirty = false;
+  const { geo, car, rest, normals } = rec.dented, pos = geo.attributes.position;
   if (normals) { // normales recalculées là où la tôle a bougé, d'origine ailleurs (les arêtes du modèle sont conservées)
     geo.computeVertexNormals();
     const nor = geo.attributes.normal.array;
@@ -131,6 +152,28 @@ function dent(rec, hit, y, R, depth) {
     geo.attributes.normal.needsUpdate = true;
   }
   geo.computeBoundingSphere(); geo.computeBoundingBox();
+}
+const _c = new THREE.Vector3();
+// Bosse : les sommets proches du point touché sont repoussés vers l'intérieur.
+function dent(rec, hit, y, R, depth) {
+  deform(rec, _c.set(hit.x, y, hit.z), R + CRUSH, (x, py, z) => dentWeight(hit, y, R, x, py, z), hit.nx, 0, hit.nz, depth);
+}
+
+// Plis à distance du point touché, là où la caméra de conduite les voit (la caisse se vrille).
+export function creases(hit, sev) {
+  if (hit.zone === 'rear' || sev < 0.35) return [];
+  const headOn = Math.abs(hit.x) < 0.35, sides = headOn ? [1, -1] : [Math.sign(hit.x)], k = headOn ? 0.7 : 1;
+  return sides.flatMap((s) => [
+    { at: [s * 0.68, 1.12, 0.3], radius: 0.5, dir: [-s * 0.55, -0.75, -0.35], depth: k * (0.04 + 0.09 * sev) }, // montant et bord du toit
+    { at: [s * 0.9, 0.9, -1.5], radius: 0.55, dir: [-s * 0.95, -0.3, 0], depth: k * (0.05 + 0.09 * sev) },      // aile arrière
+    ...(hit.zone === 'front' ? [{ at: [s * 0.86, 0.82, 1.15], radius: 0.45, dir: [s * 0.35, 0.93, 0], depth: k * (0.05 + 0.08 * sev) }] : []), // aile avant qui se bombe
+  ]);
+}
+function crumple(rec, { at, radius, dir, depth }) {
+  deform(rec, _c.set(...at), radius, (x, y, z) => {
+    const w = 1 - Math.hypot(x - at[0], y - at[1], z - at[2]) / radius;
+    return w <= 0 ? 0 : w * w * (3 - 2 * w);
+  }, dir[0], dir[1], dir[2], depth);
 }
 
 // ---------------------------------------------------------------- Effets (réserves fixes, aucune allocation par image)
@@ -166,12 +209,12 @@ class Shards {
     this.clear();
   }
   clear() { this.life.fill(0); _m.makeScale(0, 0, 0); for (let i = 0; i < SHARDS; i++) this.mesh.setMatrixAt(i, _m); this.mesh.instanceMatrix.needsUpdate = true; this.alive = 0; this.mesh.visible = false; }
-  spawn(p, vx, vy, vz, color) {
+  spawn(p, vx, vy, vz, color, size = 1) {
     const i = this.i, k = i * 3; this.i = (i + 1) % SHARDS;
     this.P[k] = p.x; this.P[k + 1] = p.y; this.P[k + 2] = p.z;
     this.V[k] = vx + (Math.random() - 0.5) * 3; this.V[k + 1] = vy + Math.random() * 2.2; this.V[k + 2] = vz + (Math.random() - 0.5) * 3;
     this.R[k] = Math.random() * 6; this.R[k + 1] = Math.random() * 6; this.R[k + 2] = Math.random() * 6;
-    this.S[i] = 0.025 + Math.random() * 0.05; this.life[i] = 7 + Math.random() * 5;
+    this.S[i] = (0.025 + Math.random() * 0.05) * size; this.life[i] = 7 + Math.random() * 5;
     this.mesh.setColorAt(i, _col.set(color)); this.mesh.instanceColor.needsUpdate = true; this.mesh.visible = true; this.alive = 1;
   }
   update(dt, height) {
@@ -219,13 +262,13 @@ class Smoke {
     this.i = 0; this.clear();
   }
   clear() { for (let i = 0; i < SMOKE; i++) this.T[i * 3] = -1e6; this.until = -1; this.points.visible = false; this.attrs[2].needsUpdate = true; }
-  spawn(time, p, vx, vz, dark) {
+  spawn(time, p, vx, vz, alpha, vy = 0.5 + Math.random() * 0.5, life = 1.8 + Math.random() * 1.2) {
     const i = this.i, k = i * 3; this.i = (i + 1) % SMOKE;
     this.P[k] = p.x + (Math.random() - 0.5) * 0.25; this.P[k + 1] = p.y; this.P[k + 2] = p.z + (Math.random() - 0.5) * 0.25;
-    this.V[k] = vx + (Math.random() - 0.5) * 0.4; this.V[k + 1] = 0.5 + Math.random() * 0.5; this.V[k + 2] = vz + (Math.random() - 0.5) * 0.4;
-    this.T[k] = time; this.T[k + 1] = 1.8 + Math.random() * 1.2; this.T[k + 2] = dark;
+    this.V[k] = vx + (Math.random() - 0.5) * 0.4; this.V[k + 1] = vy; this.V[k + 2] = vz + (Math.random() - 0.5) * 0.4;
+    this.T[k] = time; this.T[k + 1] = life; this.T[k + 2] = alpha;
     for (let a = 0; a < 3; a++) this.attrs[a].needsUpdate = true;
-    this.until = time + this.T[k + 1]; this.points.visible = true;
+    this.until = Math.max(this.until, time + life); this.points.visible = true;
   }
   dispose() { this.points.geometry.dispose(); this.points.material.dispose(); }
 }
@@ -258,13 +301,44 @@ function setup(ctx) {
     crackTex, crackMat: new THREE.MeshStandardMaterial({ map: crackTex, transparent: true, depthWrite: false, side: THREE.DoubleSide, roughness: 0.35, emissive: '#ffffff', emissiveMap: crackTex, emissiveIntensity: 0.08, polygonOffset: true, polygonOffsetFactor: -2 }),
     deadHead: new THREE.MeshStandardMaterial({ color: '#17191b', roughness: 0.75, metalness: 0.5, flatShading: true }),
     deadTail: new THREE.MeshStandardMaterial({ color: '#1a0304', roughness: 0.7, metalness: 0.3, flatShading: true }),
+    inner: new THREE.MeshStandardMaterial({ color: '#2a0d11', roughness: 0.7, metalness: 0.3, side: THREE.BackSide }), // envers des tôles ouvertes ou tombées
+    bay: makeEngineBay(), world: makeWorld(ctx),
     shards: new Shards(), smoke: new Smoke(ctx.dust?.uniforms.uScale ?? { value: 600 }),
     // projecteurs des phares créés par main.js : [gauche, droit]
     spots: scene.children.filter((o) => o.isSpotLight && o.color.getHex() === 0xfff0d0).slice(0, 2),
     ui: makeUi(), alive: true,
   };
   scene.add(S.shards.mesh, S.smoke.points);
+  (parts.hood?.parent ?? car.model).add(S.bay);
   car.power = 1; car.pull = 0;
+}
+
+// Hauteur du sol tel qu'il est dessiné (les triangles du maillage s'écartent de quelques centimètres de la fonction analytique).
+export function drawnGround(mesh, height) {
+  const { widthSegments: n, width } = mesh?.geometry?.parameters ?? {};
+  if (!n) return height;
+  const pos = mesh.geometry.attributes.position, half = width / 2, cell = width / n;
+  return (x, z) => {
+    const u = (x + half) / cell, v = (z + half) / cell, i = Math.floor(u), j = Math.floor(v);
+    if (i < 0 || j < 0 || i >= n || j >= n) return height(x, z);
+    const fu = u - i, fv = v - j, a = j * (n + 1) + i, b = a + n + 1;
+    const h00 = pos.getY(a), h10 = pos.getY(a + 1), h01 = pos.getY(b), h11 = pos.getY(b + 1);
+    return fu + fv <= 1 ? h00 + (h10 - h00) * fu + (h01 - h00) * fv : h11 + (h01 - h11) * (1 - fu) + (h10 - h11) * (1 - fv);
+  };
+}
+// Ce que les pièces tombées voient du monde (voir damage-debris.js).
+function makeWorld(ctx) {
+  const { terrain } = ctx, { LAKE, WATER_Y } = terrain;
+  const nearLake = (x, z) => !!LAKE && Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 14;
+  let pier = null;
+  const atPier = (x, z) => (nearLake(x, z) ? (pier ??= pierSpace(makeGeography(terrain).pier, PIER, WATER_Y + 0.32)) : null);
+  return {
+    ground: drawnGround(ctx.scene.getObjectByName?.('terrain'), terrain.height),
+    water: (x, z) => (nearLake(x, z) ? ctx.water?.level(x, z) ?? WATER_Y : null),
+    deck: (x, z) => atPier(x, z)?.deck(x, z) ?? null,
+    deckExit: (x, z, y, r) => atPier(x, z)?.deckExit(x, z, y, r) ?? null,
+    obstacles: (x, z, fn) => ctx.colliders?.query(x, z, fn),
+  };
 }
 
 function makeUi() {
@@ -323,53 +397,68 @@ function crack(part, hit) {
   }
 }
 
+// Envers visible : les tôles n'ont qu'une face, une pièce ouverte ou retournée disparaîtrait vue de dessous.
+function lineInside(part) {
+  for (const rec of part.meshes) {
+    if (rec.lined) continue;
+    rec.lined = true; makeDeformable(rec);
+    const o = new THREE.Mesh(rec.dented.geo, S.inner); rec.mesh.add(o); S.overlays.push(o);
+  }
+}
+// Sommets (déformés) de la pièce dans le repère de son objet, échelle monde comprise.
+function partVertices(part) {
+  const inv = new THREE.Matrix4().copy(part.obj.matrixWorld).invert(), local = new THREE.Matrix4();
+  const out = new Float32Array(3 * part.meshes.reduce((n, rec) => n + rec.mesh.geometry.attributes.position.count, 0));
+  let k = 0;
+  for (const rec of part.meshes) {
+    const pos = rec.mesh.geometry.attributes.position;
+    local.multiplyMatrices(inv, rec.mesh.matrixWorld);
+    for (let i = 0; i < pos.count; i++, k += 3) _v.fromBufferAttribute(pos, i).applyMatrix4(local).multiply(part.obj.scale).toArray(out, k);
+  }
+  return out;
+}
+const FLOATS = { bumper: 6, lid: 3, door: 2, mirror: 4 }; // secondes à la surface avant de couler
+// Deux tôles ne doivent pas finir l'une dans l'autre : celle qui bouge s'écarte des autres.
+export function spread(body, others) {
+  for (const o of others) {
+    if (o === body) continue;
+    const dx = body.pos.x - o.pos.x, dz = body.pos.z - o.pos.z, d = Math.hypot(dx, dz), min = 0.6 * (body.radius + o.radius);
+    if (d >= min || Math.abs(body.pos.y - o.pos.y) > 0.5) continue;
+    const step = Math.min(0.03, min - d), nx = d > 1e-4 ? dx / d : 1, nz = d > 1e-4 ? dz / d : 0;
+    body.pos.x += nx * step; body.pos.z += nz * step; body.calm = 0;
+  }
+}
+
 // La pièce quitte la voiture et devient un débris.
 function detach(part, up = 2) {
   if (part.stage >= 9 || !part.obj.parent) return;
   const { car, ctx } = S;
   part.stage = 9; part.hinge = null;
+  lineInside(part);
   car.model.updateMatrixWorld(true);
-  ctx.scene.attach(part.obj);
+  ctx.scene.attach(part.obj); part.obj.updateMatrixWorld(true);
   _v.subVectors(part.obj.position, car.model.position).setY(0).normalize();
-  const size = part.local.getSize(new THREE.Vector3()).multiply(part.obj.scale);
-  const thin = size.x <= size.y && size.x <= size.z ? 0 : size.y <= size.z ? 1 : 2;
-  S.debris.push({
-    part, obj: part.obj, thin: new THREE.Vector3().setComponent(thin, 1), rest: 0, bounces: 0,
-    vel: new THREE.Vector3(car.vx * 0.55 + _v.x * 2.2, up + Math.random() * 1.2, car.vz * 0.55 + _v.z * 2.2),
-    spin: new THREE.Vector3((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 8),
-  });
+  const vel = new THREE.Vector3(car.vx * 0.55 + _v.x * 2.2, up + Math.random() * 1.2, car.vz * 0.55 + _v.z * 2.2);
+  const spin = new THREE.Vector3((Math.random() - 0.5) * 4, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 4);
+  // face peinte : le dessus pour un capot ou un pare-chocs, l'extérieur pour une porte (directions de la voiture droite)
+  const side = part.name.endsWith('_L') ? 1 : -1, paint = part.rule.kind === 'door' ? new THREE.Vector3(side, 0, 0) : new THREE.Vector3(0, 1, 0);
+  paint.applyQuaternion(_q.copy(part.quat).invert());
+  const body = makeBody(partVertices(part), part.obj.position, part.obj.quaternion, vel, spin, { floats: FLOATS[part.rule.kind], up: paint });
+  S.debris.push({ part, obj: part.obj, body, thuds: 0, splashed: false });
   if (S.debris.length > MAX_DEBRIS) S.debris.shift().obj.visible = false;
   play('metal_fall', 0.6);
 }
 
 function updateDebris(dt) {
-  const { terrain } = S.ctx;
-  for (let n = 0; n < S.debris.length; n++) {
-    const d = S.debris[n];
-    if (d.rest > 1.5) continue;
-    const o = d.obj, { min, max } = d.part.local;
-    d.vel.y -= 9.81 * dt; o.position.addScaledVector(d.vel, dt);
-    const w = d.spin.length();
-    if (w > 0.01) o.quaternion.premultiply(_q.setFromAxisAngle(_v.copy(d.spin).divideScalar(w), w * dt));
-    let low = Infinity;
-    for (let i = 0; i < 8; i++) {
-      _v.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).multiply(o.scale).applyQuaternion(o.quaternion);
-      if (_v.y < low) low = _v.y;
-    }
-    const h = terrain.height(o.position.x, o.position.z);
-    if (o.position.y + low > h + 0.02) { d.rest = 0; continue; }
-    o.position.y = h - low;
-    if (d.vel.y < -1.6) {
-      if (d.bounces++ < 2) play('metal_fall', Math.min(0.6, -d.vel.y / 10), 1.1);
-      d.vel.y *= -0.32; d.vel.x *= 0.7; d.vel.z *= 0.7; d.spin.multiplyScalar(0.6);
-    } else {
-      d.vel.y = 0;
-      const f = Math.exp(-4 * dt); d.vel.x *= f; d.vel.z *= f; d.spin.multiplyScalar(Math.exp(-7 * dt));
-      // se couche à plat sur la pente (face la plus large au sol)
-      const eps = 0.4, gx = (terrain.height(o.position.x + eps, o.position.z) - h) / eps, gz = (terrain.height(o.position.x, o.position.z + eps) - h) / eps;
-      _v.copy(d.thin).applyQuaternion(o.quaternion); _w.set(-gx, 1, -gz).normalize(); if (_v.dot(_w) < 0) _w.negate();
-      _q2.setFromUnitVectors(_v, _w); _q.identity().slerp(_q2, 1 - Math.exp(-5 * dt)); o.quaternion.premultiply(_q);
-      d.rest = Math.hypot(d.vel.x, d.vel.z) < 0.15 ? d.rest + dt : 0;
+  for (const d of S.debris) {
+    if (d.body.state === 'rest') continue;
+    const ev = stepDebris(d.body, Math.min(dt, 0.05), S.world);
+    if (d.body.state === 'fly') spread(d.body, S.debris.map((o) => o.body));
+    objectPosition(d.body, d.obj.position); d.obj.quaternion.copy(d.body.quat);
+    if (ev.thud > 1.6 && d.thuds++ < 3) play('metal_fall', Math.min(0.6, ev.thud / 10), 1.1);
+    if (ev.splash && !d.splashed) {
+      d.splashed = true; play('splash', Math.min(0.8, 0.3 + ev.splash / 15));
+      for (let i = 0; i < 24; i++) S.shards.spawn(d.body.pos, 0, 1.5, 0, '#d5e8ee', 0.8);
     }
   }
 }
@@ -389,14 +478,27 @@ function poseHinge(part) {
 function updateHinges(dt) {
   const { car, ctx, parts } = S;
   if (ctx.reduced) return;
-  const shake = Math.min(1, Math.abs(car.speed) / 14);
+  const shake = Math.min(1, Math.abs(car.speed) / 14), step = Math.min(dt, 0.05);
   for (const name in parts) {
     const part = parts[name], h = part.hinge;
-    if (!h || (shake < 0.02 && Math.abs(h.a) < 0.002 && Math.abs(h.v) < 0.02)) continue;
-    h.v += (-70 * h.a - 4 * h.v + (Math.random() - 0.5) * shake * h.loose * 160) * dt;
-    h.a = clamp(h.a + h.v * dt, -h.loose, h.loose);
+    if (!h || (!h.temp && shake < 0.02 && Math.abs(h.a) < 0.002 && Math.abs(h.v) < 0.02)) continue;
+    h.v += (-70 * h.a - 4 * h.v + (h.temp ? 0 : (Math.random() - 0.5) * shake * h.loose * 160)) * step;
+    h.a = clamp(h.a + h.v * step, -h.loose, h.loose);
+    if (h.temp && Math.abs(h.a) < 0.004 && Math.abs(h.v) < 0.05) { h.a = 0; poseHinge(part); part.hinge = null; continue; }
     poseHinge(part);
   }
+}
+// Contrecoup du choc sur l'arrière : le coffre et le pare-chocs sautent puis retombent.
+function jolt(part, axis, pivot, kick, loose) {
+  if (!part || part.stage >= 9) return;
+  part.hinge ??= { axis: new THREE.Vector3().setComponent(axis, 1), pivot, base: 0, loose, give: 0, a: 0, v: 0, temp: true };
+  part.hinge.v += kick;
+}
+function joltRear(hit, sev) {
+  if (S.ctx.reduced || hit.zone === 'rear') return;
+  const { trunk, bumper_rear: bumper } = S.parts, side = Math.sign(hit.x) || 1;
+  if (trunk) jolt(trunk, 0, new THREE.Vector3(0, trunk.box.max.y, trunk.box.max.z), 1.5 + 2.5 * sev, 0.32);
+  if (bumper) jolt(bumper, 2, new THREE.Vector3(side * bumper.box.max.x, bumper.pos.y, bumper.pos.z), side * (0.5 + 0.6 * sev), 0.08);
 }
 
 // Fait avancer une pièce selon ses dégâts cumulés.
@@ -412,7 +514,8 @@ function progress(part, hit) {
   }
   if (d >= rule.b && part.stage === 1) { dropDoorExtras(part, side); detach(part, rule.fly ?? 1); return false; }
   if (part.stage) return false;
-  part.stage = 1;
+  part.stage = 1; part.hinge = null;
+  if (rule.kind === 'lid') lineInside(part);
   if (rule.kind === 'bumper') {
     // le bout touché tombe, l'autre tient
     const s = Math.sign(hit.x) || 1;
@@ -437,6 +540,20 @@ function shatter(part) {
   part.stage = 9; burst(part, part.name.startsWith('quarter') ? 22 : 55, '#a9c8cf'); part.obj.visible = false;
 }
 
+// Éclats de peinture et de plastique projetés en hauteur, bouffée de poussière : visibles par-dessus le toit.
+function impactSpray(hit, sev, y) {
+  const { car, shards, smoke, ctx } = S, time = ctx.env.time;
+  car.model.updateMatrixWorld(true);
+  const p = car.model.localToWorld(new THREE.Vector3(hit.x, y + 0.2, hit.z));
+  const out = new THREE.Vector3(-hit.nx, 0, -hit.nz).applyQuaternion(car.model.quaternion);
+  for (let i = 0, n = Math.round(10 + 34 * sev); i < n; i++) {
+    const speed = 1 + Math.random() * 3;
+    shards.spawn(p, car.vx * 0.5 + out.x * speed, 1.5 + Math.random() * 2.5 * (0.5 + sev), car.vz * 0.5 + out.z * speed, i % 3 === 0 ? '#141416' : i % 3 === 1 ? '#a5101e' : '#c9d3d8', 1.7);
+  }
+  for (let i = 0, n = Math.round((6 + 14 * sev) * (ctx.reduced ? 0.4 : 1)); i < n; i++)
+    smoke.spawn(time, p, car.vx * 0.3 + out.x + (Math.random() - 0.5) * 4, car.vz * 0.3 + out.z + (Math.random() - 0.5) * 4, 0.3 + 0.25 * sev, 0.8 + Math.random() * 1.8, 0.8 + Math.random() * 0.8);
+}
+
 // Applique un choc : bosse, dégâts des pièces voisines, retours.
 function damageAt(hit, strength, y = 0.62) {
   const sev = severity(strength);
@@ -444,7 +561,13 @@ function damageAt(hit, strength, y = 0.62) {
   S.zones[hit.zone] += sev;
   if (hit.zone !== 'rear') S.pullAcc = clamp(S.pullAcc + (sev * hit.x) / HX, -2, 2);
   const R = 0.65 + 0.45 * strength, depth = 0.04 + 0.13 * strength;
-  for (const rec of S.meshes) if (rec.part.stage < 9) dent(rec, hit, y, R, depth);
+  const folds = creases(hit, sev);
+  for (const rec of S.meshes) {
+    if (rec.part.stage >= 9) continue;
+    dent(rec, hit, y, R, depth);
+    for (const fold of folds) crumple(rec, fold);
+    finishDents(rec);
+  }
   let glass = false;
   _w.set(hit.x, y, hit.z);
   for (const name in S.parts) {
@@ -456,6 +579,8 @@ function damageAt(hit, strength, y = 0.62) {
     part.dmg += sev * weight;
     if (progress(part, hit)) glass ||= rule.kind === 'glass' || rule.kind === 'light';
   }
+  joltRear(hit, sev);
+  impactSpray(hit, sev, y);
   const d = drive(S.zones, S.pullAcc);
   S.power = Math.min(S.power, d.power); S.pull = d.pull;
   S.car.power = S.power; S.car.pull = S.pull;
@@ -491,7 +616,7 @@ function onImpact(data) {
 }
 function onLanding(data) {
   if (!S?.alive || S.landCool > 0) return;
-  const s = clamp(+data?.strength || 0, 0, 1);
+  const s = landingStrength(data?.strength, S.car.vyAir);
   if (s < 0.4) return;
   S.landCool = 0.8;
   const k = (s - 0.4) * 0.8 + MIN_HIT; // réception : le dessous du nez, puis la poupe si c'est violent
@@ -504,7 +629,7 @@ function repair() {
   if (!S?.alive) return;
   for (const o of S.overlays.splice(0)) o.removeFromParent();
   for (const rec of S.meshes) {
-    rec.mesh.material = rec.srcMat;
+    rec.mesh.material = rec.srcMat; rec.lined = false;
     if (rec.dented) { rec.mesh.geometry = rec.srcGeo; rec.dented.geo.dispose(); rec.dented = null; }
   }
   for (const name in S.parts) {
@@ -513,7 +638,7 @@ function repair() {
     p.obj.position.copy(p.pos); p.obj.quaternion.copy(p.quat); p.obj.scale.copy(p.scale); p.obj.visible = true;
     p.dmg = 0; p.stage = 0; p.hinge = null;
   }
-  S.debris.length = 0; S.shards.clear(); S.smoke.clear();
+  S.debris.length = 0; S.shards.clear(); S.smoke.clear(); S.bay.visible = false;
   S.zones.front = S.zones.rear = S.zones.left = S.zones.right = 0;
   S.pullAcc = 0; S.pull = 0; S.power = 1; S.car.power = 1; S.car.pull = 0;
   S.cool = S.landCool = S.shake = S.smokeCarry = 0; S.prevVx = S.car.vx; S.prevVz = S.car.vz;
@@ -527,6 +652,7 @@ function update(dt, ctx) {
   S.prevVx = car.vx; S.prevVz = car.vz;
   car.power = S.power; car.pull = S.pull;
   updateDebris(dt); updateHinges(dt); S.shards.update(dt, ctx.terrain.height);
+  S.bay.visible = !!S.parts.hood?.stage;
 
   // phares éteints : main.js règle l'intensité à chaque image, avant les modules
   if (S.spots.length === 2) {
@@ -534,19 +660,19 @@ function update(dt, ctx) {
     if (S.parts.headlight_R?.stage) S.spots[1].intensity = 0;
   }
 
-  // fumée du capot : plus épaisse et plus sombre quand le moteur souffre
-  const smoke = S.smoke, bad = clamp((0.75 - S.power) / 0.4, 0, 1);
+  // vapeur du capot dès que l'avant est bien touché ; plus épaisse et plus sombre quand le moteur souffre
+  const smoke = S.smoke, bad = clamp((0.75 - S.power) / 0.4, 0, 1), front = S.zones.front;
   smoke.uniforms.uTime.value = time;
   if (smoke.points.visible && time > smoke.until) smoke.points.visible = false;
-  if (S.power < 0.75) {
-    S.smokeCarry += dt * (6 + 16 * bad) * (ctx.reduced ? 0.35 : 1);
+  const day = ctx.sky?.daylight ?? 1;
+  smoke.uniforms.uCol.value.setScalar((0.1 + 0.62 * day) * (1 - 0.7 * bad));
+  if (front >= 0.45 || S.power < 0.75) {
+    S.smokeCarry += dt * (5 + 4 * Math.min(1, front) + 14 * bad) * (ctx.reduced ? 0.35 : 1);
     while (S.smokeCarry >= 1) {
       S.smokeCarry -= 1;
-      _v.set((Math.random() - 0.5) * 0.7, 0.88, 1.45).applyEuler(car.model.rotation).add(car.model.position);
-      smoke.spawn(time, _v, car.vx * 0.35, car.vz * 0.35, 0.22 + 0.22 * bad);
+      _v.set((Math.random() - 0.5) * 0.8, 0.9, 1.45).applyEuler(car.model.rotation).add(car.model.position);
+      smoke.spawn(time, _v, car.vx * 0.55, car.vz * 0.55, 0.46 + 0.14 * bad, 0.9 + Math.random() * 0.7);
     }
-    const day = ctx.sky?.daylight ?? 1;
-    smoke.uniforms.uCol.value.setScalar((0.06 + 0.42 * day) * (1 - 0.55 * bad));
   }
 
   // secousse de caméra (main.js replace la caméra à chaque image : rien ne s'accumule)
@@ -572,11 +698,13 @@ export default {
     if (!S) return;
     repair(); S.alive = false; // ctx n'a pas de « off » : les écouteurs restants ne font plus rien
     S.ctx.scene.remove(S.shards.mesh, S.smoke.points); S.shards.dispose(); S.smoke.dispose();
-    S.crackTex.dispose(); S.crackMat.dispose(); S.deadHead.dispose(); S.deadTail.dispose();
+    S.crackTex.dispose(); S.crackMat.dispose(); S.deadHead.dispose(); S.deadTail.dispose(); S.inner.dispose(); disposeEngineBay(S.bay);
     S.ui.el.remove(); S.ui.style.remove();
     S = null; delete window.__damage;
   },
   state() {
-    return S && { zones: { ...S.zones }, power: S.power, pull: S.pull, debris: S.debris.length, parts: Object.fromEntries(Object.entries(S.parts).filter(([, p]) => p.stage).map(([n, p]) => [n, p.stage])) };
+    // gap : écart entre le point le plus bas de la pièce et son appui (0 = posée ; > 0 en l'air ; < 0 enfoncée)
+    return S && { zones: { ...S.zones }, power: S.power, pull: S.pull, debris: S.debris.length, parts: Object.fromEntries(Object.entries(S.parts).filter(([, p]) => p.stage).map(([n, p]) => [n, p.stage])),
+      fallen: S.debris.map((d) => ({ name: d.part.name, state: d.body.state, x: d.body.pos.x, y: d.body.pos.y, z: d.body.pos.z, gap: -liftOf(d.body, S.world, d.body.all) })) };
   },
 };

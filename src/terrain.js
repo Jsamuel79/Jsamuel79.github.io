@@ -23,6 +23,22 @@ export function fbm(x, z, oct = 4) {
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const hill = (x, z, cx, cz, sigma, amp) => amp * Math.exp(-((x - cx) ** 2 + (z - cz) ** 2) / (2 * sigma * sigma));
 
+// Bord du monde. Le pied des collines recule par endroits (anses), les versants portent des éperons et des ravines (bruit en
+// crêtes), puis le relief continue de monter au-delà du terrain jouable : world.js en fait un arrière-plan de montagnes
+// (jupe autour du carré), ce qui supprime l'arête nue du bord. Rien ne change à l'intérieur de R_OPEN.
+function rim(x, z, r) {
+  const foot = R_OPEN + 28 * smooth(0.3, 0.7, fbm(x * 0.006 + 70, z * 0.006 + 33, 2));
+  const w = smooth(foot, R_WALL + 14, r);
+  let h = w * w * (30 + 34 * fbm(x * 0.017 + 50, z * 0.017 + 20, 3));
+  h += w * 9 * (1 - Math.abs(2 * fbm(x * 0.028 + 5, z * 0.028 + 61, 2) - 1));
+  if (r > 225) {
+    const m = smooth(225, 560, r), big = fbm(x * 0.0035 + 7, z * 0.0035 + 91, 3);
+    const ridge = 1 - Math.abs(2 * fbm(x * 0.007 + 19, z * 0.007 + 3, 3) - 1);
+    h += m * (30 + 260 * big * big * (0.4 + 0.6 * ridge));
+  }
+  return h;
+}
+
 // ---------------------------------------------------------------- Zones (biomes)
 // Deux zones réservées dans la plaine : un lac (cuvette sous le niveau d'eau) et un désert de dunes.
 // Tout le reste du code (physique, végétation, sons, modules de src/features/) lit ces constantes et biome()/surface().
@@ -33,12 +49,14 @@ export const WATER_Y = -2.1;                                 // altitude de la s
 function lakeW(x, z) { const d = Math.hypot(x - LAKE.x, z - LAKE.z) + (vnoise(x * 0.06 + 3, z * 0.06 + 8) - 0.5) * 9; return 1 - smooth(LAKE.r * 0.35, LAKE.r + 12, d); }
 function desertW(x, z) { const d = Math.hypot(x - DESERT.x, z - DESERT.z) + (vnoise(x * 0.04 + 31, z * 0.04 + 17) - 0.5) * 16; return 1 - smooth(DESERT.r - 22, DESERT.r, d); }
 
-export function height(x, z) {
+// legacy = relief de la version précédente (voir heightV6)
+function relief(x, z, legacy) {
   const r = Math.hypot(x, z);
   const calm = 0.2 + 0.8 * smooth(14, 55, r); // zone de départ presque plane
   let h = (fbm(x * 0.011 + 11.3, z * 0.011 + 4.7, 4) - 0.5) * 8 * calm;
   h += (fbm(x * 0.045 + 3.1, z * 0.045 + 9.4, 3) - 0.5) * 1.2 * calm; // petit détail
-  h += hill(x, z, 38, -52, 44, 19); // la colline
+  // la colline ; son flanc est aplani autour du départ (la voiture démarrait sur une pente de 12 degrés)
+  h += hill(x, z, 38, -52, 44, 19) * (legacy ? 1 : 0.12 + 0.88 * smooth(6, 72, r));
   h += hill(x, z, -78, 38, 30, 7);
   h += hill(x, z, 92, 72, 36, 11);
   h += hill(x, z, -40, -95, 28, 6);
@@ -59,10 +77,12 @@ export function height(x, z) {
     const dune = ridge * ridge * (3 - 2 * ridge) * (1.4 + 2.6 * vnoise(x * 0.018 + 9, z * 0.018 + 70));
     h += (h * 0.55 + dune - h) * dw;
   }
-  const w = smooth(R_OPEN, R_WALL, r);
-  h += w * w * (26 + 30 * fbm(x * 0.017 + 50, z * 0.017 + 20, 3)); // anneau de collines, aux crêtes irrégulières
+  if (r > R_OPEN) { if (legacy) { const w = smooth(R_OPEN, R_WALL, r); h += w * w * (26 + 30 * fbm(x * 0.017 + 50, z * 0.017 + 20, 3)); } else h += rim(x, z, r); }
   return h;
 }
+export function height(x, z) { return relief(x, z, false); }
+// Relief de la version précédente (anneau simple). Sert seulement à world.js pour garder le même tirage des arbres de la plaine.
+export function heightV6(x, z) { return relief(x, z, true); }
 
 // Zone à (x, z). Poids 0..1 (fondus aux lisières) ; id = zone dominante.
 // out : { id: 'lake'|'desert'|'meadow'|'hills', lake, desert, water } ; water = profondeur d'eau en m (0 hors de l'eau).
