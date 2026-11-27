@@ -199,12 +199,8 @@ let rateIndex = 0;
 function setupHud() {
   hudSpeed = $('speed'); hudTime = $('time');
   if (reduced) { $('note').hidden = false; setTimeout(() => ($('note').hidden = true), 8000); }
-  // R : répare (les modules écoutent 'reset') et redresse la voiture sur place ; retour au départ seulement si elle est dans l'eau ou hors de la carte
-  input.onReset = () => {
-    const r = Math.hypot(car.x, car.z), lost = !(r < terrainApi.R_OPEN + 38) || terrainApi.biome(car.x, car.z, {}).water > 0.05;
-    if (lost) car.reset(); else car.reset(car.x, car.z, car.yaw);
-    ctx.emit('reset');
-  };
+  // R : répare (les modules écoutent 'reset') et redresse la voiture, ou la dégage si elle est coincée (car.recover)
+  input.onReset = () => { car.recover(!ctx.state.carActive); ctx.emit('reset'); };
   input.onTime = () => { if (reduced) hour = (hour + 3) % 24; else rateIndex = (rateIndex + 1) % RATES.length; };
   setTimeout(() => $('hint').classList.add('off'), 14000);
 }

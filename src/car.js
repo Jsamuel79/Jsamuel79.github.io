@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { height, gradient, surface, R_OPEN, LAKE } from './terrain.js';
+import { height, gradient, surface, biome, R_OPEN, LAKE, JUMPS, JUMP } from './terrain.js';
 import { colliders } from './collide.js';
 
 const G = 9.81;
@@ -105,6 +105,41 @@ const STATIC = WHEELS.map(([, lz]) => (MASS * G * (lz > 0 ? -WZ_R : WZ_F) / (WZ_
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 // courbe d'adhérence : linéaire puis pic à s = 1, puis glisse (85 % du pic)
 const tyre = (s) => { const a = Math.abs(s); return Math.sign(s) * (a < 1 ? a * (1.5 - 0.5 * a * a) : 1 - 0.15 * Math.min(1, (a - 1) / 2.5)); };
+const OFFS = [1.35, 0, -1.3]; // les trois cercles de collision, le long de la voiture
+const OVER = 0.2;             // m : marge au-dessus d'un obstacle pour passer par-dessus en vol
+const SOFT_LANDING = 0.35;    // réception d'un tremplin pris dans le bon sens : sous le seuil de casse de damage.js (0,4)
+const STUCK_T = 3, STUCK_R = 4;     // immobilisée : STUCK_T s de commande sans s’éloigner de STUCK_R m (creux de dune compris)
+
+// Sur la butte d'un tremplin, en roulant dans le sens du saut (à 45 degrés près).
+function onRamp(x, z, vx, vz) {
+  const v = Math.hypot(vx, vz);
+  return JUMPS.some((j) => {
+    const s = (x - j.x) * j.fx + (z - j.z) * j.fz, t = Math.abs((x - j.x) * j.fz - (z - j.z) * j.fx);
+    return s > -JUMP.up && s < JUMP.down && t < JUMP.side && vx * j.fx + vz * j.fz > 0.7 * v;
+  });
+}
+// Place libre sur toute la course d'une manoeuvre : ni eau, ni pente raide, ni obstacle à moins de 2 m de l'axe.
+function isFree(x, z, yaw) {
+  if (Math.hypot(x, z) > R_OPEN + 20) return false;
+  const fx = Math.sin(yaw), fz = Math.cos(yaw), g = { x: 0, z: 0 }, bio = {};
+  for (const off of [-5, -2.5, 0, 2.5, 5]) {
+    const px = x + fx * off, pz = z + fz * off;
+    gradient(px, pz, g);
+    if (biome(px, pz, bio).water > 0 || Math.hypot(g.x, g.z) > 0.25) return false;
+    let hit = false;
+    colliders.query(px, pz, (c) => { if (Math.hypot(px - c.x, pz - c.z) < c.r + 2) hit = true; });
+    if (hit) return false;
+  }
+  return true;
+}
+// Le point libre le plus proche (à 3 m au moins), cap gardé si possible ; à défaut, le départ.
+function freeSpot(x, z, yaw) {
+  for (let d = 3; d <= 31; d += 2) for (let i = 0; i < 16; i++) {
+    const a = yaw + Math.PI + (i * Math.PI) / 8, px = x + Math.sin(a) * d, pz = z + Math.cos(a) * d; // d'abord vers l'arrière
+    for (const turn of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) if (isFree(px, pz, yaw + turn)) return { x: px, z: pz, yaw: yaw + turn };
+  }
+  return { x: 0, z: 0, yaw: 2.2 };
+}
 
 export class Car {
   constructor(model) {
@@ -120,6 +155,8 @@ export class Car {
     this.by = height(x, z); this.y = this.by; this.vy = 0; this.grounded = true; this.landing = 0; this.airTime = 0;
     this.pitch = 0; this.roll = 0; this.pitchRate = 0; this.rollRate = 0; this.slip = 0; this.speed = 0; this.braking = false; this.reverse = false;
     this.hit = 0; this.sink = 0; this.vyAir = 0;
+    this.soft = 0;                              // s de réception adoucie restantes (tremplin)
+    this.blocked = 0; this.ax = x; this.az = z; // s de commande sans quitter les abords de (ax, az)
     this.power = 1; // 1 = neuve, 0.3 = très abîmée : borne la puissance et l'effort moteur (module de casse)
     this.pull = 0;  // -1..1 : la direction tire d'un côté (module de casse)
     // assiette posée sur la pente
@@ -132,10 +169,35 @@ export class Car {
   get fx() { return Math.sin(this.yaw); }
   get fz() { return Math.cos(this.yaw); }
 
+  // Un des trois cercles touche-t-il un obstacle ?
+  touching() {
+    return OFFS.some((off) => {
+      const px = this.x + this.fx * off, pz = this.z + this.fz * off;
+      let hit = false;
+      colliders.query(px, pz, (c) => { if (Math.hypot(px - c.x, pz - c.z) < c.r + 1.15) hit = true; });
+      return hit;
+    });
+  }
+
+  // R : dans l'eau ou hors carte, retour au départ ; contre un obstacle ou immobilisée, point libre voisin ; sinon redressée
+  // sur place. parked : voiture garée par un module (barque), jamais déplacée pour la dégager.
+  recover(parked = false) {
+    if (!(Math.hypot(this.x, this.z) < R_OPEN + 38) || biome(this.x, this.z, {}).water > 0.05) return this.reset();
+    if (!parked && (this.blocked >= STUCK_T || this.touching())) {
+      const p = freeSpot(this.x, this.z, this.yaw);
+      return this.reset(p.x, p.z, p.yaw);
+    }
+    const { blocked, ax, az } = this;
+    this.reset(this.x, this.z, this.yaw);
+    Object.assign(this, { blocked, ax, az }); // pas encore jugée immobilisée : le compte continue
+  }
+
   update(dt, inp) {
     surface(this.x, this.z, this.surf); gradient(this.x, this.z, this.grad);
     const n = Math.max(1, Math.ceil(dt * 200)), h = dt / n;
     for (let i = 0; i < n; i++) this.step(h, inp);
+    if (Math.hypot(this.x - this.ax, this.z - this.az) > STUCK_R) { this.ax = this.x; this.az = this.z; this.blocked = 0; }
+    else if (!inp.hand && (inp.throttle > 0.3 || inp.brake > 0.3)) this.blocked += dt;
     this.applyVisual(dt, inp);
   }
 
@@ -227,11 +289,13 @@ export class Car {
     const floor = height(this.x, this.z) - this.sink - 0.14;
     if (this.by < floor) { this.by = floor; if (this.vy < 0) this.vy *= -0.15; }
     // --- collisions : trois cercles (avant, centre, arrière) contre troncs et rochers
-    for (const off of [1.35, 0, -1.3]) {
+    for (const off of OFFS) {
       const px = this.x + fx * off, pz = this.z + fz * off;
       colliders.query(px, pz, (c) => {
         const dx = px - c.x, dz = pz - c.z, d = Math.hypot(dx, dz), min = c.r + 0.95;
         if (d < min && d > 1e-4) {
+          // en vol, un obstacle nettement sous la voiture ne l'arrête pas
+          if (!this.grounded && this.by + off * this.pitch > height(c.x, c.z) + c.h + OVER) return;
           const nx = dx / d, nz = dz / d; this.x += nx * (min - d); this.z += nz * (min - d);
           const vn = this.vx * nx + this.vz * nz;
           if (vn < 0) {
@@ -249,7 +313,11 @@ export class Car {
     this.speed = this.vx * fx + this.vz * fz; this.slip = Math.max(Math.abs(this.vx * rx + this.vz * rz) * 0.8, slipSum * 1.5);
     const was = this.grounded; this.grounded = loaded >= 2;
     if (!this.grounded) this.airTime += dt;
-    else { if (!was) this.landing = this.airTime > 0.12 ? clamp((-this.vyAir - 1.5) / 8, 0, 1) : 0; this.airTime = 0; } // un petit décollement remet la réception à zéro (sinon l'ancienne était rejouée)
+    else { // un petit décollement remet la réception à zéro (sinon l'ancienne était rejouée)
+      if (!was) this.landing = this.airTime > 0.12 ? clamp((-this.vyAir - 1.5) / 8, 0, this.soft > 0 ? SOFT_LANDING : 1) : 0;
+      this.airTime = 0;
+      this.soft = onRamp(this.x, this.z, this.vx, this.vz) ? 0.8 : Math.max(0, this.soft - dt); // le compte ne court qu'au sol
+    }
     if (!this.grounded) this.vyAir = this.vy;
     this.y = this.grounded ? height(this.x, this.z) : this.by;
   }

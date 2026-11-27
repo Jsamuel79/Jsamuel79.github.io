@@ -2,8 +2,9 @@
 export class Grid {
   constructor(cell = 12) { this.cell = cell; this.map = new Map(); this.treeLimit = 1e9; }
   key(ix, iz) { return ix * 4096 + iz; }
-  add(x, z, r, kind, index) {
-    const c = { x, z, r, kind, index }, ix = Math.floor(x / this.cell), iz = Math.floor(z / this.cell), k = this.key(ix, iz);
+  // h : hauteur de l'obstacle au-dessus du sol (la voiture en vol passe au-dessus) ; sans h, il arrête toujours
+  add(x, z, r, kind, index, h = Infinity) {
+    const c = { x, z, r, kind, index, h }, ix = Math.floor(x / this.cell), iz = Math.floor(z / this.cell), k = this.key(ix, iz);
     const a = this.map.get(k); if (a) a.push(c); else this.map.set(k, [c]);
   }
   query(x, z, fn) {

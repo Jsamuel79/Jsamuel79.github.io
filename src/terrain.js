@@ -170,13 +170,17 @@ export function trail(x, z) {
   }
   return w;
 }
-// Vrai là où aucun arbre ne doit pousser : sur les chemins, sur les tremplins et juste après (réception).
-export function cleared(x, z) {
-  if (pathDistance(x, z) < 4.2) return true; // les branches basses débordent d'environ 2 m
+// Dégagement des tremplins, pour un obstacle de rayon r : large autour de la butte (une voiture sortie de travers doit pouvoir
+// manœuvrer), puis un couloir jusqu'au bout du plus long saut (réception à pleine vitesse vers 70 m).
+export function jumpZone(x, z, r = 0) {
   return JUMPS.some((j) => {
     const s = (x - j.x) * j.fx + (z - j.z) * j.fz, t = Math.abs((x - j.x) * j.fz - (z - j.z) * j.fx);
-    return s > -18 && s < 24 && t < 4.5;
+    return s > -18 && s < 80 && t < (s < 24 ? 8 : 6.5) + r; // 6,5 : un saut pris un peu de travers dérive d'autant
   });
+}
+// Vrai là où aucun arbre ne doit pousser : sur les chemins et dans le dégagement des tremplins.
+export function cleared(x, z) {
+  return pathDistance(x, z) < 4.2 || jumpZone(x, z); // les branches basses débordent d'environ 2 m
 }
 // Relief de la version précédente (anneau simple). Sert seulement à world.js pour garder le même tirage des arbres de la plaine.
 export function heightV6(x, z) { return relief(x, z, true); }

@@ -81,7 +81,7 @@ async function build(ctx, group) {
       group.add(proxy); sets.push({ mesh: proxy, kind, total: items.length, cast: true, proxy: true });
     }
     // la collision n'est posée que pour ce qui est visible
-    items.forEach((it, i) => { for (const h of it.hits) colliders.add(h.x, h.z, h.r, 'desert', i); });
+    items.forEach((it, i) => { for (const h of it.hits) colliders.add(h.x, h.z, h.r, 'desert', i, h.h); });
   });
   return sets;
 }

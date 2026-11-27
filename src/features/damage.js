@@ -7,6 +7,7 @@
 //   arrière qui sautent, montants et ailes arrière pliés, éclats et vapeur au-dessus du toit.
 // Pièces tombées : damage-debris.js (appui sur les vrais sommets, troncs et rochers, lac, ponton).
 // Écrit pour la physique : car.power (1 neuf .. 0.35) et car.pull (-1..1, positif = tire à gauche, même signe que inp.steer).
+// Écrit pour la vue capot (view.js) : car.hoodLift (0..1), capot soulevé.
 //
 // Repères : les pièces du GLB n'ont qu'une translation et une échelle uniforme (attributs quantifiés int16). Tout se calcule dans
 // le repère « carrosserie » (parent des pièces : +z avant, +x gauche, y haut). On ne déforme jamais la géométrie d'origine mais
@@ -485,6 +486,8 @@ function detach(part, up = 2) {
   const { car, ctx } = S;
   part.stage = 9; part.hinge = null;
   lineInside(part);
+  const mats = car.model.userData.mats; // peinture sans boue : celle de la voiture suit son repère (ford.js)
+  if (mats?.paintDry) for (const rec of part.meshes) if (rec.mesh.material === mats.paint) rec.mesh.material = mats.paintDry;
   car.model.updateMatrixWorld(true);
   ctx.scene.attach(part.obj); part.obj.updateMatrixWorld(true);
   _v.subVectors(part.obj.position, car.model.position).setY(0).normalize();
@@ -703,6 +706,8 @@ function update(dt, ctx) {
   car.power = S.power; car.pull = S.pull;
   updateDebris(dt); updateHinges(dt); S.shards.update(dt, ctx.terrain.height);
   S.bay.visible = !!S.parts.hood?.stage;
+  // capot soulevé devant la vue capot (view.js) : la caméra monte, en douceur
+  car.hoodLift = (car.hoodLift || 0) + ((S.parts.hood?.stage === 1 ? 1 : 0) - (car.hoodLift || 0)) * Math.min(1, dt * 4);
 
   // phares éteints : main.js règle l'intensité à chaque image, avant les modules
   if (S.spots.length === 2) {

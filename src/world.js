@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { HALF, R_OPEN, R_WALL, height, heightV6, fbm, vnoise, gradient, biome, trail, pathDistance, cleared, setTerrainGrid } from './terrain.js';
+import { HALF, R_OPEN, R_WALL, height, heightV6, fbm, vnoise, gradient, biome, trail, pathDistance, cleared, jumpZone, setTerrainGrid } from './terrain.js';
 import { colliders } from './collide.js';
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -412,7 +412,7 @@ export class Forest {
       if (bio.desert > 0.02) continue; // pas d'épicéa au bord des dunes
       if (cleared(x, z)) continue; // chemins, tremplins et leur réception restent dégagés
       q.setFromAxisAngle(up, ry); s.set(k * (0.88 + s1 * 0.24), k * (0.9 + s2 * 0.3), k * (0.88 + s3 * 0.24)); p.set(x, height(x, z) - 0.1, z);
-      m.compose(p, q, s); this.trees.setMatrixAt(placed, m); colliders.add(x, z, 0.3 * k + 0.12, 'tree', placed); // tronc (0,24 m x échelle) + marge : plus de mur invisible sous les branches
+      m.compose(p, q, s); this.trees.setMatrixAt(placed, m); colliders.add(x, z, 0.3 * k + 0.12, 'tree', placed, 10.25 * s.y); // tronc (0,24 m x échelle) + marge : plus de mur invisible sous les branches
       c.setRGB(0.84 + c1 * 0.3, 0.86 + c2 * 0.26, 0.8 + c3 * 0.3); this.trees.setColorAt(placed, c);
       placed++;
     }
@@ -430,7 +430,7 @@ export class Forest {
       q.setFromAxisAngle(up, r2() * 6.28); s.set(k, k * (0.9 + r2() * 0.3), k); p.set(x, h - 0.3, z); m.compose(p, q, s);
       const v = 0.8 + r2() * 0.3; c.setRGB(v * (0.92 + r2() * 0.16), v, v * (0.9 + r2() * 0.2));
       hm.push({ d, g: steps.findIndex((n) => placed < n), m: m.toArray(), c: c.toArray() });
-      if (d < 224 && placed < steps[0]) colliders.add(x, z, 0.3 * k + 0.12, 'tree', -1); // au bord de la zone atteignable : tronc solide (arbres présents à tous les niveaux)
+      if (d < 224 && placed < steps[0]) colliders.add(x, z, 0.3 * k + 0.12, 'tree', -1, 10.25 * s.y); // au bord de la zone atteignable : tronc solide (arbres présents à tous les niveaux)
       placed++;
     }
     // rangés par niveau de qualité (préfixes), puis du centre vers l'extérieur : à peu près d'avant en arrière vu de la plaine
@@ -473,12 +473,14 @@ export function makeRocks(count, loadGLTF) {
   for (let i = 0; i < count; i++) {
     let a, d, x, z; do { a = r() * 6.28; d = 20 + r() * (R_OPEN - 20); x = Math.cos(a) * d; z = Math.sin(a) * d; } while (biome(x, z, bio).lake > 0.3);
     const sc = 0.5 + Math.pow(r(), 2.5) * 2.6;
-    place.push({ x, z, sc, ry: r() * 6.28, tx: (r() - 0.5) * 0.3, tz: (r() - 0.5) * 0.3, sy: 0.8 + r() * 0.45 });
-    colliders.add(x, z, sc * 0.95, 'rock', i);
+    const pl = { i, x, z, sc, ry: r() * 6.28, tx: (r() - 0.5) * 0.3, tz: (r() - 0.5) * 0.3, sy: 0.8 + r() * 0.45 };
+    if (jumpZone(x, z, sc * 0.95)) continue; // après le tirage : les autres rochers ne bougent pas
+    place.push(pl);
+    colliders.add(x, z, sc * 0.95, 'rock', i, sc * (0.5 + 0.9 * pl.sy)); // hauteur : sommet du plus haut des six modèles
   }
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), e = new THREE.Euler();
   // En attendant rocks.glb (ou s'il manque) : des blocs à facettes, pour qu'aucun rocher ne soit un mur invisible.
-  const stand = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ color: '#77736a', flatShading: true }), count);
+  const stand = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ color: '#77736a', flatShading: true }), place.length);
   place.forEach((pl, i) => { e.set(pl.tx, pl.ry, pl.tz); q.setFromEuler(e); s.set(pl.sc * 0.95, pl.sc * 0.65 * pl.sy, pl.sc * 0.95); p.set(pl.x, height(pl.x, pl.z), pl.z); stand.setMatrixAt(i, m.compose(p, q, s)); });
   stand.castShadow = true; stand.receiveShadow = true; stand.computeBoundingSphere(); group.add(stand);
   loadGLTF('decor/rocks.glb').then((gltf) => {
@@ -486,7 +488,7 @@ export function makeRocks(count, loadGLTF) {
     if (!src.length) return;
     group.remove(stand); stand.geometry.dispose(); stand.material.dispose(); stand.dispose();
     src.forEach((mesh0, v) => {
-      const mine = place.filter((_, i) => i % src.length === v);
+      const mine = place.filter((pl) => pl.i % src.length === v);
       mesh0.geometry.computeBoundingBox(); const bb = mesh0.geometry.boundingBox, k = 2.1 / Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z);
       const im = new THREE.InstancedMesh(mesh0.geometry, mesh0.material, mine.length);
       mine.forEach((pl, i) => { e.set(pl.tx, pl.ry, pl.tz); q.setFromEuler(e); s.set(pl.sc * k, pl.sc * k * pl.sy, pl.sc * k); p.set(pl.x, height(pl.x, pl.z) - bb.min.y * k * pl.sc * 0.55, pl.z); m.compose(p, q, s); im.setMatrixAt(i, m); });

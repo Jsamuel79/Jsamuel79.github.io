@@ -50,6 +50,15 @@ float mudNoise(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0
   material.needsUpdate = true;
 }
 
+// La boue est calculée dans le repère de la voiture : une pièce tombée prendrait des aplats selon l'endroit où est la voiture.
+// mats.paintDry : jumelle sans boue (mêmes retouches, donc même programme), donnée aux pièces détachées par damage.js. Rangée
+// dans mats, elle suit les reflets réglés par main.js et est libérée avec la voiture.
+export function muddyPaint(mats, uniforms) {
+  mats.paintDry = mats.paint.clone();
+  patchMud(mats.paintDry, { uMud: { value: 0 }, uCarInv: { value: new THREE.Matrix4() } });
+  patchMud(mats.paint, uniforms);
+}
+
 const VERT = /* glsl */ `
 attribute vec3 aP, aV; attribute vec2 aT;
 uniform float uTime, uScale, uFloor;
@@ -121,9 +130,9 @@ export default {
     ripples.mesh.name = 'ford-ripples'; ripples.mesh.visible = false;
     scene.add(drops.points, ripples.mesh);
     const mud = { uMud: { value: 0 }, uCarInv: { value: new THREE.Matrix4() } };
-    const paint = ctx.car.model.userData.mats?.paint;
-    if (paint) patchMud(paint, mud);
-    const st = (S = { drops, ripples, mud, paint, wheels: new Float32Array(8), carry: 0, ring: 0, sound: 0, wet: false });
+    const mats = ctx.car.model.userData.mats;
+    if (mats?.paint) muddyPaint(mats, mud);
+    const st = (S = { drops, ripples, mud, mats, wheels: new Float32Array(8), carry: 0, ring: 0, sound: 0, wet: false });
     ctx.on('reset', () => { if (S === st) st.mud.uMud.value = 0; });
   },
 
@@ -168,7 +177,7 @@ export default {
   dispose(ctx) {
     if (!S) return;
     ctx.scene.remove(S.drops.points, S.ripples.mesh); S.drops.dispose(); S.ripples.dispose();
-    if (S.paint) { S.paint.onBeforeCompile = () => {}; S.paint.needsUpdate = true; }
+    if (S.mats?.paint) { S.mats.paint.onBeforeCompile = () => {}; S.mats.paint.needsUpdate = true; S.mats.paintDry.dispose(); delete S.mats.paintDry; }
     S = null;
   },
 };

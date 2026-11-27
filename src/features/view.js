@@ -7,8 +7,9 @@ export const VIEWS = ['chase', 'low', 'hood', 'high'];
 export const LABELS = { chase: 'Chase view', low: 'Low view', hood: 'Hood view', high: 'High view' };
 export const BLEND = 0.6; // durée du fondu (s)
 const KEY = 'monde-vue';
-// capot : au-dessus de la base du pare-brise, repère de la voiture (+z avant, y haut depuis le sol)
-const HOOD = { y: 1.55, z: 0.35, lookY: 0.15, lookZ: 12 };
+// capot : au-dessus de la base du pare-brise, repère de la voiture (+z avant, y haut depuis le sol). lift : montée de la caméra
+// et de la visée quand le capot soulevé boucherait la vue (car.hoodLift 0..1, réglé par damage.js).
+const HOOD = { y: 1.55, z: 0.35, lookY: 0.15, lookZ: 12, lift: 0.35 };
 
 export const nextView = (view) => VIEWS[(VIEWS.indexOf(view) + 1) % VIEWS.length];
 // storage est un accesseur : lire localStorage peut lever (navigation privée, données bloquées)
@@ -32,9 +33,9 @@ export function viewPose(view, car, camYaw, height, pos, look, aspect = 1.6) {
     pos.set(x, Math.max(pos.y + 5.4, height(x, z) + 3), z);
     look.set(car.x + fx * 3, car.y + 0.3, car.z + fz * 3);
   } else if (view === 'hood') { // solidaire de la caisse : suit tangage et roulis
-    const model = car.model;
-    pos.set(0, HOOD.y, HOOD.z).applyEuler(model.rotation).add(model.position);
-    look.set(0, HOOD.lookY, HOOD.lookZ).applyEuler(model.rotation).add(model.position);
+    const model = car.model, up = HOOD.lift * (car.hoodLift || 0);
+    pos.set(0, HOOD.y + up, HOOD.z).applyEuler(model.rotation).add(model.position);
+    look.set(0, HOOD.lookY + up, HOOD.lookZ).applyEuler(model.rotation).add(model.position);
   }
 }
 

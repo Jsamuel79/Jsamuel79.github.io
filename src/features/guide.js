@@ -121,16 +121,27 @@ export const LOOSE_SIGN = {
   ],
 };
 
-// Écarte un panneau des obstacles déjà posés (troncs, rochers, décor), en s'éloignant du chemin.
-function freeSpot(sign, colliders) {
+const CAR_ROOM = 4.2; // m entre un panneau et la voiture (demi-longueur 2,3 m + demi-panneau 0,9 m + marge)
+// Distance du point à la course de la voiture dans la seconde qui vient.
+function fromCar(x, z, car) {
+  if (!car) return Infinity;
+  const dx = x - car.x, dz = z - car.z, vx = car.vx || 0, vz = car.vz || 0, t = Math.max(0, Math.min(1, (dx * vx + dz * vz) / (vx * vx + vz * vz || 1)));
+  return Math.hypot(dx - vx * t, dz - vz * t);
+}
+// Écarte un panneau des obstacles déjà posés (troncs, rochers, décor), en s'éloignant du chemin. Il n'apparaît jamais là où se
+// trouve la voiture (module arrivé en route).
+export function freeSpot(sign, colliders, car) {
   const fx = Math.sin(sign.yaw), fz = Math.cos(sign.yaw);
-  for (const [side, ahead] of [[0, 0], [0, 2], [0, -2], [1.2, 0], [1.2, 2.5], [0, 4], [0, -4], [2.4, 0]]) {
-    const x = sign.x - fz * side + fx * ahead, z = sign.z + fx * side + fz * ahead;
+  let far = null, best = -1;
+  for (const [side, ahead] of [[0, 0], [0, 2], [0, -2], [1.2, 0], [1.2, 2.5], [0, 4], [0, -4], [2.4, 0], [0, 8], [0, -8], [0, 12], [0, -12]]) {
+    const x = sign.x - fz * side + fx * ahead, z = sign.z + fx * side + fz * ahead, d = fromCar(x, z, car);
+    if (d > best) { best = d; far = { ...sign, x, z }; }
+    if (d < CAR_ROOM) continue;
     let hit = false;
     colliders.query(x, z, (c) => { if (Math.hypot(c.x - x, c.z - z) < c.r + 1.4) hit = true; });
     if (!hit) return { ...sign, x, z };
   }
-  return sign;
+  return fromCar(sign.x, sign.z, car) < CAR_ROOM ? far : sign;
 }
 
 // ---------------------------------------------------------------- Repère à l'écran
@@ -185,7 +196,7 @@ export default {
   init(ctx) {
     const { scene, terrain, colliders } = ctx, r = rng(5);
     const atlas = makeAtlas(Math.min(4, ctx.renderer.capabilities.getMaxAnisotropy()));
-    const signs = signLayout(terrain.PATHS).map((s) => freeSpot(s, colliders));
+    const signs = signLayout(terrain.PATHS).map((s) => freeSpot(s, colliders, ctx.car));
     const material = new THREE.MeshLambertMaterial({ map: atlas });
     // le premier (au départ) se renverse si le module des objets est là ; les autres arrêtent la voiture
     const loose = ctx.addProp ? 1 : 0;
@@ -196,7 +207,7 @@ export default {
     const mesh = new THREE.Mesh(geometry, material); mesh.name = 'signs'; mesh.castShadow = true; mesh.receiveShadow = true;
     scene.add(mesh);
     // les deux poteaux arrêtent la voiture
-    signs.forEach((s, i) => { if (i >= loose) for (const side of [-1, 1]) colliders.add(s.x - Math.cos(s.yaw) * side * HALF_POSTS, s.z + Math.sin(s.yaw) * side * HALF_POSTS, 0.12, 'sign', i); });
+    signs.forEach((s, i) => { if (i >= loose) for (const side of [-1, 1]) colliders.add(s.x - Math.cos(s.yaw) * side * HALF_POSTS, s.z + Math.sin(s.yaw) * side * HALF_POSTS, 0.12, 'sign', i, 2.15); });
     S = { mesh, atlas, signs, ui: makeCompass(destinations(terrain)), t: 1 };
   },
   update(dt, ctx) {

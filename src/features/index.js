@@ -41,7 +41,8 @@ import props from './props.js';
 import guide from './guide.js';
 
 // Les objets à bousculer viennent avant le lac et le désert : ils sont près du départ (et avant les animaux, qui les contournent).
-const MODULES = [water, ford, view, horn, damage, props, lake, desert, animals, guide];
+// Les repères suivent aussitôt (après props, pour le panneau renversable) : ils n'attendent ni le lac, ni le désert, ni les animaux.
+export const MODULES = [water, ford, view, horn, damage, props, guide, lake, desert, animals];
 const active = [];
 
 // Module arrivé après le démarrage : ses objets ne s'affichent qu'une fois compilés, et jamais avant sa première mise à jour.
