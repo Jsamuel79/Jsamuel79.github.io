@@ -85,11 +85,16 @@ function groundVertex(x, z, h, col, mix, k, nor) {
 }
 function groundMaterial(tex) {
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true }); // Lambert : bien moins cher que PBR sur un écran couvert de sol
+  // Sable au soleil bas (main.js remplit : xy = direction horizontale du soleil, z = poids, nul en plein jour et la nuit).
+  // À 17-18 h le sol plat ne reçoit presque plus de soleil direct (Lambert : 12 % à 7 degrés) et l'ambiance bleue du ciel, réglée
+  // pour la prairie, grisait le sable orangé. Le sable seul est réchauffé, et ses pentes sont éclaircies face au soleil, assombries
+  // et refroidies à l'opposé : les dunes se lisent comme sous une lumière rasante. Les ombres portées restent (on module la teinte).
+  mat.userData.sand = { value: new THREE.Vector4(1, 0, 0, 0) };
   mat.onBeforeCompile = (sh) => {
-    sh.uniforms.tGrass = { value: tex.grass }; sh.uniforms.tDirt = { value: tex.dirt }; sh.uniforms.tRock = { value: tex.rock };
+    sh.uniforms.tGrass = { value: tex.grass }; sh.uniforms.tDirt = { value: tex.dirt }; sh.uniforms.tRock = { value: tex.rock }; sh.uniforms.uSand = mat.userData.sand;
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aMix; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMix = aMix; vWp = position; vNw = normal;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock; uniform vec4 uSand; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
       .replace('#include <map_fragment>', /* glsl */ `
         float farK = smoothstep(14.0, 80.0, length(vViewPosition));
         vec3 cgF = texture2D(tGrass, vWp.xz * 0.023 + 0.3).rgb;
@@ -109,6 +114,11 @@ function groundMaterial(tex) {
           vec3 cd = mix(cdN, cdF, 0.25 + 0.55 * farK);
           float grain = dot(cdN, vec3(0.6)), wave = 0.5 + 0.5 * sin(vWp.x * 2.3 + vWp.z * 0.7 + cdF.r * 5.0);
           vec3 cs = vec3(0.50, 0.31, 0.145) * (0.72 + 0.5 * grain) * (0.9 + 0.12 * wave * (1.0 - farK));
+          if (uSand.z > 0.0) {
+            float rake = dot(normalize(vNw).xz, uSand.xy); // > 0 : pente tournée vers le soleil
+            vec3 lit = vec3(1.58, 1.09, 0.7) * (1.0 + clamp(rake * 3.4, -0.27, 0.7)); lit = mix(lit, lit * vec3(0.9, 0.96, 1.12), smoothstep(0.0, -0.12, rake));
+            cs *= mix(vec3(1.0), lit, uSand.z);
+          }
           // la terre apparaît d'abord dans les creux de la texture d'herbe : lisière irrégulière
           float wd = smoothstep(0.35, 0.65, vMix.x + (0.5 - dot(cg, vec3(0.6))) * 0.9) * smoothstep(0.02, 0.1, vMix.x);
           gcol = mix(gcol, cd * mix(vec3(1.05, 0.98, 0.9), vec3(0.6, 0.6, 0.6), vMix.w), wd); // sur les versants : éboulis gris
@@ -324,9 +334,12 @@ function spruceShadowGeometry() {
   }
   const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setIndex(I); return geo;
 }
-// Matériau des arbres. near = true : niveau de détail proche. Les deux niveaux se relaient par tramage selon la distance de
-// l'arbre à la caméra (uLod = début et fin du fondu). De près, le feuillage s'efface aussi par tramage contre la caméra et dans
-// le couloir caméra -> voiture (uCarV, position de la voiture dans le repère de la caméra) : un arbre ne masque jamais la voiture.
+// Matériau des arbres. near = true : niveau de détail proche. Aucun tramage (il se voyait comme une moustiquaire, surtout au
+// téléphone où l'image est agrandie) : tout se fait dans le vertex shader, en resserrant l'arbre sur son axe.
+//   relais des niveaux (uLod = début et fin, distance arbre-caméra) : l'arbre détaillé s'ouvre à l'intérieur de l'arbre simple
+//   encore entier, puis l'arbre simple se referme à l'intérieur de l'arbre détaillé. L'un des deux est toujours plein.
+//   arbre contre la caméra ou entre la caméra et la voiture (aHide, par arbre, calculé par Forest.clear) : le feuillage se replie
+//   en un cinquième de seconde et il ne reste que le tronc, qui est l'obstacle réel ; le tronc ne s'efface que contre l'objectif ou dans l'axe même de la visée.
 // Éclairage calculé par sommet (soleil ou lune enveloppant, ciel, phares) : le fragment ne fait qu'une lecture de texture, ce qui
 // compte car le feuillage se recouvre beaucoup. main.js remplit shared (mêmes valeurs que l'herbe).
 function treeMaterial(atlas, near, shared, a2c) {
@@ -335,18 +348,22 @@ function treeMaterial(atlas, near, shared, a2c) {
     defines: { ALPHA_CUT: ALPHA_CUT.toFixed(2), ...(near ? { NEAR_LOD: 1 } : {}), ...(a2c ? { A2C: 1 } : {}) },
     vertexShader: /* glsl */ `
       uniform vec2 uLod; uniform vec3 uSunDir, uSunCol, uAmb, uHeadCol; uniform vec3 uHeadPos[2]; uniform vec3 uHeadDir[2]; uniform float uFogD;
-      varying vec2 vUv; varying vec3 vCol; varying float vFog; varying float vLod; varying vec3 vPv;
+      #ifdef NEAR_LOD
+        attribute float aHide;
+      #endif
+      varying vec2 vUv; varying vec3 vCol; varying float vFog;
       void main() {
-        vec4 wp = instanceMatrix * vec4(position, 1.0);
-        vec3 n = normalize(mat3(instanceMatrix) * normal);
-        vLod = smoothstep(uLod.x, uLod.y, distance(instanceMatrix[3].xz, cameraPosition.xz));
-        vec4 mv = viewMatrix * wp; vPv = mv.xyz; vUv = uv;
-        gl_Position = projectionMatrix * mv;
+        float lod = smoothstep(uLod.x, uLod.y, distance(instanceMatrix[3].xz, cameraPosition.xz));
         #ifdef NEAR_LOD
-          if (vLod > 0.998) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          float open = 1.0 - smoothstep(0.5, 1.0, lod);
+          open *= 1.0 - clamp(uv.x < 0.78 || uv.y > 0.5 ? aHide : aHide - 1.0, 0.0, 1.0); // 0..1 : le feuillage se replie ; 1..2 : le tronc aussi (il est repéré par sa place dans l'atlas)
         #else
-          if (vLod < 0.002) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          float open = smoothstep(0.0, 0.5, lod);
         #endif
+        vec4 wp = instanceMatrix * vec4(position.x * open, position.y, position.z * open, 1.0);
+        vec3 n = normalize(mat3(instanceMatrix) * normal);
+        vec4 mv = viewMatrix * wp; vUv = uv;
+        gl_Position = open < 0.02 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * mv;
         // soleil enveloppant (le feuillage laisse passer un peu de lumière), ciel plus fort vers le haut
         vec3 light = uAmb * (0.5 + 0.5 * n.y) + uSunCol * max(dot(n, uSunDir) * 0.8 + 0.2, 0.0);
         if (uHeadCol.r > 0.0) for (int i = 0; i < 2; i++) {
@@ -358,18 +375,10 @@ function treeMaterial(atlas, near, shared, a2c) {
         float dist = length(mv.xyz); vFog = 1.0 - exp(-uFogD * uFogD * dist * dist);
       }`,
     fragmentShader: /* glsl */ `
-      uniform sampler2D map; uniform vec3 uFog, uCarV;
-      varying vec2 vUv; varying vec3 vCol; varying float vFog; varying float vLod; varying vec3 vPv;
+      uniform sampler2D map; uniform vec3 uFog;
+      varying vec2 vUv; varying vec3 vCol; varying float vFog;
       void main() {
         vec4 t = texture2D(map, vUv);
-        float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        #ifdef NEAR_LOD
-          float tc = dot(vPv, uCarV) / dot(uCarV, uCarV);
-          float tube = (1.0 - smoothstep(1.5, 3.2, length(vPv - uCarV * clamp(tc, 0.0, 1.0)))) * (1.0 - smoothstep(0.82, 1.0, tc));
-          if (ign >= (1.0 - vLod) * (1.0 - tube) * smoothstep(1.8, 4.2, length(vPv))) discard;
-        #else
-          if (ign >= vLod) discard;
-        #endif
         #ifdef A2C
           float a = clamp((t.a - ALPHA_CUT) / max(fwidth(t.a), 0.0001) + 0.5, 0.0, 1.0); if (a < 0.02) discard; // contour net d'un pixel : pleine couverture à l'intérieur, même de loin
         #else
@@ -388,7 +397,7 @@ function treeMaterial(atlas, near, shared, a2c) {
 export class Forest {
   constructor({ renderer, count, hillCount, hillSteps, nearMax = 220, casterMax = 170, a2c = false, anisotropy = 4 }) {
     const atlas = makeTreeAtlas(anisotropy);
-    this.shared = { uLod: { value: new THREE.Vector2(50, 60) }, uCarV: { value: new THREE.Vector3(0, 0, 1) },
+    this.shared = { uLod: { value: new THREE.Vector2(50, 60) },
       uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color(1, 1, 1) }, uAmb: { value: new THREE.Color(0.3, 0.3, 0.3) }, uFog: { value: new THREE.Color() }, uFogD: { value: 0.003 },
       uHeadCol: { value: new THREE.Color(0, 0, 0) }, uHeadPos: { value: [new THREE.Vector3(), new THREE.Vector3()] }, uHeadDir: { value: [new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, 1)] } };
     const farGeo = spruceGeometry({ whorls: 5, per: 4, segs: 2, coreK: 0.66, coreG: 0.8, wide: 0.56, seed: 11 });
@@ -440,6 +449,8 @@ export class Forest {
     this.near = new THREE.InstancedMesh(nearGeo, nearMat, nearMax); this.near.count = 0; this.near.frustumCulled = false;
     this.near.renderOrder = -3; this.trees.renderOrder = -2; this.hill.renderOrder = -1; // du plus proche au plus lointain, avant le sol
     this.near.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.near.setColorAt(0, c); this.near.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.hide = new THREE.InstancedBufferAttribute(new Float32Array(nearMax), 1); this.hide.setUsage(THREE.DynamicDrawUsage); nearGeo.setAttribute('aHide', this.hide);
+    this.hidden = new Map([[this.trees, new Float32Array(this.trees.userData.max)], [this.hill, new Float32Array(this.hill.userData.max)]]); // repli en cours, par arbre
     this.casters = new THREE.InstancedMesh(spruceShadowGeometry(), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false }), casterMax);
     this.casters.castShadow = true; this.casters.frustumCulled = false; this.casters.count = 0; this.casters.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.casters.renderOrder = -5;
     this.nearMax = nearMax; this.range = 62; this.cand = [];
@@ -452,10 +463,10 @@ export class Forest {
   // cam : position de la caméra ; fx, fz : centre des ombres. À appeler quelques fois par seconde.
   update(cam, fx, fz) {
     const MARGIN = 12, cand = this.cand, sel = (this.range + MARGIN) ** 2; cand.length = 0;
-    for (const im of [this.trees, this.hill]) { const a = im.instanceMatrix.array; for (let i = 0; i < im.count; i++) { const dx = a[i * 16 + 12] - cam.x, dz = a[i * 16 + 14] - cam.z, d2 = dx * dx + dz * dz; if (d2 < sel) cand.push({ im, i, d2 }); } }
+    for (const im of [this.trees, this.hill]) { const a = im.instanceMatrix.array; for (let i = 0; i < im.count; i++) { const dx = a[i * 16 + 12] - cam.x, dz = a[i * 16 + 14] - cam.z, d2 = dx * dx + dz * dz; if (d2 < sel) cand.push({ im, i, d2, x: a[i * 16 + 12], z: a[i * 16 + 14], s: Math.hypot(a[i * 16], a[i * 16 + 2]) }); } }
     let R1 = this.range; cand.sort((a, b) => a.d2 - b.d2);
     if (cand.length > this.nearMax) { R1 = Math.max(14, Math.sqrt(cand[this.nearMax].d2) - MARGIN); cand.length = this.nearMax; }
-    this.shared.uLod.value.set(R1 - 4, R1);
+    this.shared.uLod.value.set(R1 - 5, R1);
     const dm = this.near.instanceMatrix.array, dc = this.near.instanceColor.array;
     cand.forEach(({ im, i }, n) => { dm.set(im.instanceMatrix.array.subarray(i * 16, i * 16 + 16), n * 16); dc.set(im.instanceColor.array.subarray(i * 3, i * 3 + 3), n * 3); });
     this.near.count = cand.length; this.near.instanceMatrix.needsUpdate = true; this.near.instanceColor.needsUpdate = true;
@@ -463,6 +474,24 @@ export class Forest {
     const src = this.trees.instanceMatrix.array, dst = this.casters.instanceMatrix.array, max = this.casters.instanceMatrix.count; let n = 0;
     for (let i = 0; i < this.trees.count && n < max; i++) { const dx = src[i * 16 + 12] - fx, dz = src[i * 16 + 14] - fz; if (dx * dx + dz * dz < 72 * 72) { dst.set(src.subarray(i * 16, i * 16 + 16), n * 16); n++; } }
     this.casters.count = n; this.casters.instanceMatrix.needsUpdate = true;
+    this.clear(this.lastCam || cam, this.lastCar, 0);
+  }
+  // Feuillage replié (aHide) pour les arbres dont l'axe est trop près de la caméra ou du segment caméra -> voiture, vu de dessus.
+  // Le rayon suit la taille du houppier : large autour de la caméra (aucune branche dans l'objectif), plus étroit vers la
+  // voiture ; le dernier cinquième du segment est exclu (un arbre derrière la voiture ne la cache pas). car = null : caméra seule.
+  // À appeler à chaque image (120 arbres au plus, quelques opérations chacun).
+  clear(cam, car, dt) {
+    this.lastCam = cam; this.lastCar = car;
+    const h = this.hide.array, k = 1 - Math.exp(-9 * dt), bx = car ? car.x - cam.x : 0, bz = car ? car.z - cam.z : 0, l2 = bx * bx + bz * bz; let dirty = false;
+    this.cand.forEach((t, n) => {
+      const px = t.x - cam.x, pz = t.z - cam.z, u = l2 > 0.01 ? Math.min(0.8, Math.max(0, (px * bx + pz * bz) / l2)) : 0;
+      const d = Math.hypot(px - bx * u, pz - bz * u), r = (2.6 - 1.25 * u) * t.s + 1.2 - u;
+      const dc = Math.min(Math.hypot(px, pz) - 2.8, d), trunk = dc < 0.7 ? 1 : dc > 1.4 ? 0 : (1.4 - dc) / 0.7; // tronc : à moins de 4 m de la caméra, ou dans l'axe même de la visée
+      const want = (d < r ? 1 : d > r + 0.8 ? 0 : 1 - (d - r) / 0.8) + trunk, mem = this.hidden.get(t.im);
+      let v = mem[t.i]; v += (want - v) * k; if (Math.abs(want - v) < 0.02) v = want; mem[t.i] = v;
+      if (h[n] !== v) { h[n] = v; dirty = true; }
+    });
+    if (dirty) this.hide.needsUpdate = true;
   }
 }
 // --- Rochers : six rochers moussus (Poly Haven, CC0) instanciés. Les emplacements et les collisions sont fixés tout de suite

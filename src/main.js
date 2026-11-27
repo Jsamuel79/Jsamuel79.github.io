@@ -312,8 +312,8 @@ function frame(now) {
 
   // forêt : niveaux de détail autour de la caméra, ombres autour du centre d'intérêt, feuillage effacé entre la caméra et la voiture
   treeT += dt; if (treeT > 0.2) { treeT = 0; forest.update(camera.position, focus.x, focus.z); }
-  camera.updateMatrixWorld(); tmpV2.set(car.x, car.y + 0.8, car.z).applyMatrix4(camera.matrixWorldInverse);
-  if (ctx.state.cameraOverride || tmpV2.lengthSq() > 900) tmpV2.set(0, 0, 0.01); forest.shared.uCarV.value.copy(tmpV2);
+  camera.updateMatrixWorld(); forest.clear(camera.position, ctx.state.cameraOverride || (car.x - camera.position.x) ** 2 + (car.z - camera.position.z) ** 2 > 900 ? null : car, dt);
+  { const l = Math.hypot(sunDir.x, sunDir.z) || 1; terrain.material.userData.sand.value.set(sunDir.x / l, sunDir.z / l, (1 - smooth(0.22, 0.4, e)) * smooth(-0.1, 0.03, e), 0); } // sable réchauffé au soleil bas (voir groundMaterial)
   // herbe, particules
   const gu = grass.material.uniforms;
   gu.uCenter.value.set(focus.x * 0.5 + camera.position.x * 0.5, focus.z * 0.5 + camera.position.z * 0.5); gu.uTime.value = simTime; gu.uSway.value = reduced ? 0 : 0.35;
