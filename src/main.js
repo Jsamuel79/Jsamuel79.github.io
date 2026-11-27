@@ -211,7 +211,7 @@ function setupHud() {
 const fmtTime = (h) => { const hh = Math.floor(h) % 24, mm = Math.floor((h % 1) * 60); return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0'); };
 
 // ---------------------------------------------------------------- Boucle
-let hour = reduced ? 17.4 : 7.0; const DAY = 180; // secondes réelles pour 24 h
+let hour = reduced ? 17.4 : 9.0; const DAY = 480; // secondes réelles pour 24 h
 const VIEW = params.has('view') ? params.get('view').split(',').map(Number) : null;
 const tmpC = new THREE.Color(), sunDir = new THREE.Vector3(), tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), camPos = new THREE.Vector3(), inp = { throttle: 0, brake: 0, steer: 0, hand: false };
 let camYaw = 2.2, camY = 5, simTime = 0, running = false, last = 0, raf = 0;
@@ -264,7 +264,7 @@ function frame(now) {
 
   // éclairage
   const e = sunDir.y, day = sky.daylight, night = sky.nightness;
-  const sunI = 3.6 * smooth(-0.03, 0.22, e), moonI = 0.8 * smooth(-0.02, -0.22, e);
+  const sunI = 3.6 * smooth(-0.03, 0.22, e), moonI = 1.5 * smooth(-0.02, -0.22, e);
   const useSun = e >= -0.02;
   sunLight.intensity = useSun ? sunI : moonI;
   if (useSun) sunLight.color.copy(sky.sunColor); else sunLight.color.setRGB(0.55, 0.68, 1.0);
@@ -273,9 +273,9 @@ function frame(now) {
   const cx = Math.round(focus.x), cz = Math.round(focus.z), cy = Math.round(focus.y);
   sunLight.target.position.set(cx, cy, cz); sunLight.position.set(cx + tmpV.x * 140, cy + tmpV.y * 140, cz + tmpV.z * 140);
   sunLight.target.updateMatrixWorld();
-  hemi.color.copy(sky.zenith).lerp(sky.horizon, 0.45).multiplyScalar(1.5); { const c = hemi.color, l = 0.3 * c.r + 0.55 * c.g + 0.15 * c.b; c.lerp(tmpC.setRGB(l, l, l), 0.45 * (1 - day)); } /* lumière ambiante moins teintée au crépuscule */ hemi.groundColor.setRGB(0.12, 0.15, 0.08).multiplyScalar(lerp(0.4, 1.2, day)); hemi.intensity = lerp(0.55, 1.15, day);
+  hemi.color.copy(sky.zenith).lerp(sky.horizon, 0.45).multiplyScalar(1.5); { const c = hemi.color, l = 0.3 * c.r + 0.55 * c.g + 0.15 * c.b; c.lerp(tmpC.setRGB(l, l, l), 0.45 * (1 - day)); } /* lumière ambiante moins teintée au crépuscule */ hemi.groundColor.setRGB(0.12, 0.15, 0.08).multiplyScalar(lerp(0.7, 1.2, day)); hemi.intensity = lerp(0.95, 1.15, day);
   scene.environmentIntensity = lerp(2.2, 0.65, day);
-  renderer.toneMappingExposure = lerp(1.6, 0.82, smooth(-0.1, 0.35, e));
+  renderer.toneMappingExposure = lerp(1.85, 0.82, smooth(-0.1, 0.35, e));
   scene.fog.color.copy(sky.horizon); scene.fog.density = lerp(0.0042, 0.0031, day);
   renderer.setClearColor(scene.fog.color);
   // phares
@@ -284,7 +284,7 @@ function frame(now) {
     const s = i === 0 ? 0.6 : -0.6;
     l.position.set(car.x + fz * s + fx * 2.1, car.model.position.y + 0.56, car.z - fx * s + fz * 2.1);
     l.target.position.set(car.x + fz * s * 1.2 + fx * 22, car.model.position.y - 0.4, car.z - fx * s * 1.2 + fz * 22);
-    l.intensity = 1600 * night * hl; l.target.updateMatrixWorld();
+    l.intensity = 1050 * night * hl; l.target.updateMatrixWorld();
   });
   car.model.userData.headMat.emissiveIntensity = 0.25 + 5 * night;
   { const gl = car.model.userData.glow, b = car.braking ? 0.75 : 0.22 * night; for (const s of gl.head) { s.material.opacity = 0.85 * night; s.visible = night > 0.03; } for (const s of gl.tail) { s.material.opacity = b; s.visible = b > 0.02; } }
