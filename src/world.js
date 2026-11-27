@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { HALF, R_OPEN, height, fbm, vnoise, gradient } from './terrain.js';
+import { HALF, R_OPEN, height, fbm, vnoise, gradient, biome } from './terrain.js';
 import { colliders } from './collide.js';
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -10,14 +10,15 @@ function rng(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 166452
 export const HT_N = 512;
 export function makeHeightTexture() {
   const data = new Float32Array(HT_N * HT_N * 2);
-  const g = { x: 0, z: 0 };
+  const g = { x: 0, z: 0 }, bio = {};
   for (let j = 0; j < HT_N; j++) for (let i = 0; i < HT_N; i++) {
     const x = -HALF + (i / (HT_N - 1)) * 2 * HALF, z = -HALF + (j / (HT_N - 1)) * 2 * HALF;
     const h = height(x, z); gradient(x, z, g);
     const slope = Math.hypot(g.x, g.z);
     const r = Math.hypot(x, z);
     const dens = (1 - smooth(0.42, 0.7, slope)) * (1 - smooth(R_OPEN + 60, R_OPEN + 90, r)) * (0.55 + 0.45 * smooth(0.35, 0.6, fbm(x * 0.05 + 40, z * 0.05 + 7, 3)));
-    const k = (j * HT_N + i) * 2; data[k] = h; data[k + 1] = dens;
+    biome(x, z, bio);
+    const k = (j * HT_N + i) * 2; data[k] = h; data[k + 1] = dens * (1 - bio.desert * 0.97) * (1 - smooth(0.3, 0.6, bio.lake));
   }
   const t = new THREE.DataTexture(data, HT_N, HT_N, THREE.RGFormat, THREE.FloatType);
   t.minFilter = t.magFilter = THREE.NearestFilter; t.generateMipmaps = false; t.needsUpdate = true;
@@ -57,7 +58,8 @@ export function makeTerrain(segs = 220) {
   const col = new Float32Array(n * 3), tmp = new THREE.Color();
   const grassA = new THREE.Color('#37602a'), grassB = new THREE.Color('#6a8a39'), dry = new THREE.Color('#8f8a4c');
   const rock = new THREE.Color('#6d655b'), dirt = new THREE.Color('#7a6148'), high = new THREE.Color('#2f5128');
-  const g = { x: 0, z: 0 };
+  const g = { x: 0, z: 0 }, bio = {};
+  const sand = new THREE.Color('#c9a56d'), sandB = new THREE.Color('#b98f58'), mud = new THREE.Color('#4a4033');
   for (let i = 0; i < n; i++) {
     const x = pos.getX(i), z = pos.getZ(i), h = height(x, z); pos.setY(i, h);
     gradient(x, z, g); const slope = Math.hypot(g.x, g.z);
@@ -67,6 +69,9 @@ export function makeTerrain(segs = 220) {
     tmp.lerp(dirt, smooth(0.38, 0.55, slope) * 0.8);
     tmp.lerp(rock, smooth(0.62, 0.9, slope));
     tmp.lerp(high, smooth(R_OPEN + 10, R_OPEN + 70, Math.hypot(x, z)) * 0.85);
+    biome(x, z, bio);
+    if (bio.desert > 0) tmp.lerp(sandB.clone().lerp(sand, nz), smooth(0.15, 0.7, bio.desert));
+    if (bio.lake > 0) tmp.lerp(mud, smooth(0.25, 0.6, bio.lake) * 0.85);
     col[i * 3] = tmp.r; col[i * 3 + 1] = tmp.g; col[i * 3 + 2] = tmp.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -101,7 +106,7 @@ export function makeTrees(count) {
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
   const mesh = new THREE.InstancedMesh(geo, mat, count);
   const r = rng(1234), m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-  const c = new THREE.Color(); const g = { x: 0, z: 0 };
+  const c = new THREE.Color(); const g = { x: 0, z: 0 }, bio = {};
   let placed = 0, tries = 0;
   while (placed < count && tries < count * 40) {
     tries++;
@@ -110,6 +115,7 @@ export function makeTrees(count) {
     gradient(x, z, g); if (Math.hypot(g.x, g.z) > (d > 150 ? 0.7 : 0.42)) continue;
     // forêt par bosquets : le bruit décide où poussent les arbres
     if (fbm(x * 0.035 + 77, z * 0.035 + 13, 3) < 0.5 && r() > 0.12) continue;
+    biome(x, z, bio); if (bio.lake > 0.12 || bio.desert > 0.3) continue;
     const sc = 0.5 + r() * 0.55;
     q.setFromAxisAngle(up, r() * 6.28); s.set(sc * (0.9 + r() * 0.2), sc, sc * (0.9 + r() * 0.2)); p.set(x, height(x, z) - 0.1, z);
     m.compose(p, q, s); mesh.setMatrixAt(placed, m); colliders.add(x, z, 1.25 * sc + 0.15, 'tree', placed);
@@ -138,9 +144,10 @@ export function makeRocks(count) {
   geo.computeVertexNormals();
   const mat = new THREE.MeshLambertMaterial({ color: '#6c665d', flatShading: true });
   const mesh = new THREE.InstancedMesh(geo, mat, count);
-  const r = rng(99), m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), e = new THREE.Euler();
+  const bio = {}, r = rng(99), m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), e = new THREE.Euler();
   for (let i = 0; i < count; i++) {
-    const a = r() * 6.28, d = 20 + r() * (R_OPEN - 20), x = Math.cos(a) * d, z = Math.sin(a) * d, sc = 0.5 + Math.pow(r(), 2.5) * 2.6;
+    let a, d, x, z; do { a = r() * 6.28; d = 20 + r() * (R_OPEN - 20); x = Math.cos(a) * d; z = Math.sin(a) * d; } while (biome(x, z, bio).lake > 0.3);
+    const sc = 0.5 + Math.pow(r(), 2.5) * 2.6;
     e.set(r() * 0.5, r() * 6.28, r() * 0.5); q.setFromEuler(e); s.set(sc, sc * (0.7 + r() * 0.5), sc); p.set(x, height(x, z) + sc * 0.15, z);
     m.compose(p, q, s); mesh.setMatrixAt(i, m); colliders.add(x, z, sc * 0.95, 'rock', i);
   }
@@ -152,7 +159,7 @@ export function makeRocks(count) {
 const GRASS_VERT = /* glsl */ `
 ${GLSL_HEIGHT}
 attribute vec2 aOff; attribute vec3 aRnd;
-uniform vec2 uCenter; uniform float uP, uRadius, uTime, uSway;
+uniform vec2 uCenter, uCarA, uCarB; uniform float uP, uRadius, uTime, uSway;
 uniform vec3 uSunDir, uSunCol, uAmb, uFog, uBaseA, uBaseB;
 uniform float uFogD;
 varying vec3 vCol; varying float vFog;
@@ -162,7 +169,9 @@ void main() {
   vec2 hs = hsample(w);
   float keep = step(fract(aRnd.y * 7.31 + aRnd.z), hs.g);
   float fade = 1.0 - smoothstep(uRadius * 0.62, uRadius, d);
-  float hgt = (0.2 + aRnd.y * 0.42) * fade * keep;
+  vec2 ab = uCarB - uCarA; float tc = clamp(dot(w - uCarA, ab) / dot(ab, ab), 0.0, 1.0);
+  float crush = smoothstep(1.0, 1.9, length(w - uCarA - ab * tc)); // herbe couchée sous la voiture
+  float hgt = (0.2 + aRnd.y * 0.42) * fade * keep * (0.12 + 0.88 * crush);
   float c = cos(aRnd.x * 6.2832), s = sin(aRnd.x * 6.2832);
   vec3 lp = position; lp.y *= hgt; lp.x *= 1.0;
   float bend = lp.y * lp.y;
@@ -174,7 +183,7 @@ void main() {
   vec3 base = mix(uBaseA, uBaseB, aRnd.z);
   vec3 col = mix(base * 0.8, base * 1.3, t);
   float lit = 0.45 + 0.55 * max(uSunDir.y, 0.0);
-  vCol = col * (uAmb + uSunCol * lit * 0.75);
+  vCol = col * (uAmb + uSunCol * lit * 0.75) * (0.45 + 0.55 * crush);
   float dist = length(mv.xyz);
   vFog = 1.0 - exp(-uFogD * uFogD * dist * dist);
   vCol = mix(vCol, uFog, vFog);
@@ -199,7 +208,7 @@ export function makeGrass(count, heightTex) {
   const mat = new THREE.ShaderMaterial({
     vertexShader: GRASS_VERT, fragmentShader: GRASS_FRAG, side: THREE.DoubleSide,
     uniforms: {
-      uHT: { value: heightTex }, uCenter: { value: new THREE.Vector2() }, uP: { value: PATCH }, uRadius: { value: 34 }, uTime: { value: 0 }, uSway: { value: 0.35 },
+      uHT: { value: heightTex }, uCenter: { value: new THREE.Vector2() }, uCarA: { value: new THREE.Vector2() }, uCarB: { value: new THREE.Vector2(1, 0) }, uP: { value: PATCH }, uRadius: { value: 34 }, uTime: { value: 0 }, uSway: { value: 0.35 },
       uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color(1, 1, 1) }, uAmb: { value: new THREE.Color(0.3, 0.3, 0.3) }, uFog: { value: new THREE.Color() },
       uFogD: { value: 0.003 }, uBaseA: { value: new THREE.Color('#3e6e2a') }, uBaseB: { value: new THREE.Color('#86a443') },
     },

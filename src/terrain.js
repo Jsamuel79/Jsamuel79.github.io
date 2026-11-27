@@ -23,6 +23,16 @@ export function fbm(x, z, oct = 4) {
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const hill = (x, z, cx, cz, sigma, amp) => amp * Math.exp(-((x - cx) ** 2 + (z - cz) ** 2) / (2 * sigma * sigma));
 
+// ---------------------------------------------------------------- Zones (biomes)
+// Deux zones réservées dans la plaine : un lac (cuvette sous le niveau d'eau) et un désert de dunes.
+// Tout le reste du code (physique, végétation, sons, modules de src/features/) lit ces constantes et biome()/surface().
+export const LAKE = { x: -92, z: -28, r: 40, depth: 3.2 };   // centre, rayon de la berge, profondeur au centre (m)
+export const DESERT = { x: 96, z: -58, r: 62 };              // centre, rayon ; fondu sur 22 m au bord
+export const WATER_Y = -2.1;                                 // altitude de la surface du lac (plan horizontal)
+
+function lakeW(x, z) { const d = Math.hypot(x - LAKE.x, z - LAKE.z) + (vnoise(x * 0.06 + 3, z * 0.06 + 8) - 0.5) * 9; return 1 - smooth(LAKE.r * 0.35, LAKE.r + 12, d); }
+function desertW(x, z) { const d = Math.hypot(x - DESERT.x, z - DESERT.z) + (vnoise(x * 0.04 + 31, z * 0.04 + 17) - 0.5) * 16; return 1 - smooth(DESERT.r - 22, DESERT.r, d); }
+
 export function height(x, z) {
   const r = Math.hypot(x, z);
   const calm = 0.2 + 0.8 * smooth(14, 55, r); // zone de départ presque plane
@@ -32,10 +42,44 @@ export function height(x, z) {
   h += hill(x, z, -78, 38, 30, 7);
   h += hill(x, z, 92, 72, 36, 11);
   h += hill(x, z, -40, -95, 28, 6);
+  // lac : le sol est ramené vers une cuvette lisse sous le niveau d'eau
+  const lw = lakeW(x, z);
+  if (lw > 0) h += (WATER_Y - LAKE.depth * lw - h) * smooth(0, 0.55, lw);
+  // désert : le relief s'aplanit puis prend des dunes (crêtes dissymétriques, vent d'ouest)
+  const dw = desertW(x, z);
+  if (dw > 0) {
+    const u = x * 0.045 + fbm(x * 0.012 + 60, z * 0.012 + 5, 2) * 3.2 + z * 0.012, f = u - Math.floor(u);
+    const ridge = f < 0.72 ? f / 0.72 : (1 - f) / 0.28; // pente douce au vent, face raide sous le vent
+    const dune = ridge * ridge * (3 - 2 * ridge) * (1.4 + 2.6 * vnoise(x * 0.018 + 9, z * 0.018 + 70));
+    h += (h * 0.55 + dune - h) * dw;
+  }
   const w = smooth(R_OPEN, R_WALL, r);
   h += w * w * (26 + 30 * fbm(x * 0.017 + 50, z * 0.017 + 20, 3)); // anneau de collines, aux crêtes irrégulières
   return h;
 }
+
+// Zone à (x, z). Poids 0..1 (fondus aux lisières) ; id = zone dominante.
+// out : { id: 'lake'|'desert'|'meadow'|'hills', lake, desert, water } ; water = profondeur d'eau en m (0 hors de l'eau).
+export function biome(x, z, out = {}) {
+  const lake = lakeW(x, z), desert = desertW(x, z), r = Math.hypot(x, z);
+  out.lake = lake; out.desert = desert;
+  out.water = lake > 0 ? Math.max(0, WATER_Y - height(x, z)) : 0;
+  out.id = out.water > 0.02 ? 'lake' : desert > 0.5 ? 'desert' : r > R_OPEN + 20 ? 'hills' : 'meadow';
+  return out;
+}
+
+// Type de sol à (x, z), pour la physique, les traces, les particules et les sons.
+// out : { type: 'grass'|'sand'|'mud'|'water', grip (multiplie l'adhérence), drag (freinage de roulement, 1/s), dust: [r, v, b], water }
+const _b = {};
+export function surface(x, z, out = {}) {
+  biome(x, z, _b); out.water = _b.water;
+  if (_b.water > 0.02) { out.type = 'water'; out.grip = 0.55; out.drag = 0.6 + Math.min(_b.water, 1.2) * 2.4; out.dust = SPRAY; }
+  else if (_b.desert > 0.5) { out.type = 'sand'; out.grip = 0.78; out.drag = 0.32; out.dust = SAND; }
+  else if (_b.lake > 0.25) { out.type = 'mud'; out.grip = 0.7; out.drag = 0.3; out.dust = MUD; }
+  else { out.type = 'grass'; out.grip = 1; out.drag = 0.11; out.dust = EARTH; }
+  return out;
+}
+const EARTH = [0.56, 0.48, 0.38], SAND = [0.86, 0.72, 0.5], MUD = [0.3, 0.25, 0.2], SPRAY = [0.82, 0.88, 0.92];
 
 // Pente (dérivées centrées), en m/m.
 export function gradient(x, z, out = { x: 0, z: 0 }) {

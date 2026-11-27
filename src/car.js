@@ -1,83 +1,91 @@
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { height, gradient, R_OPEN } from './terrain.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { height, gradient, surface, R_OPEN } from './terrain.js';
 import { colliders } from './collide.js';
 
 const G = 9.81;
-const WHEELBASE = 2.6, TRACK = 2.0, WHEEL_R = 0.39, WZ_F = 1.35, WZ_R = -1.25, WX = 1.0;
+// Cotes du modèle (blender/voiture.py) : empattement 2,70 m, demi-voies 0,80 / 0,815 m, roues de 0,34 m de rayon.
+const WHEELBASE = 2.7, WHEEL_R = 0.34, WZ_F = 1.38, WZ_R = -1.32, WX = 0.81, WX_F = 0.8, WX_R = 0.815;
 
-// ---------------------------------------------------------------- Modèle (modélisé à la main, sans asset externe)
-function profile(pts) {
-  const s = new THREE.Shape(); pts.forEach(([x, y], i) => (i ? s.lineTo(x, y) : s.moveTo(x, y))); s.closePath(); return s;
+// ---------------------------------------------------------------- Modèle (assets/car/car.glb, produit par blender/voiture.py)
+export const gltfLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+
+// Le vernis garde ses reflets même sur une vitre presque transparente : l'opacité suit la luminance du reflet.
+function glassPatch(m) {
+  m.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', 'diffuseColor.a = clamp(diffuseColor.a + dot(totalSpecular, vec3(0.12)), 0.0, 1.0);\n#include <opaque_fragment>');
+  };
+  return m;
 }
-function extrudeSide(shape, width, bevel) {
-  const g = new THREE.ExtrudeGeometry(shape, { depth: width - 2 * bevel, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 4, curveSegments: 8 });
-  g.translate(0, 0, -(width - 2 * bevel) / 2);
-  g.rotateY(-Math.PI / 2); // x (longueur du profil) -> +z (avant de la voiture)
-  g.computeVertexNormals();
-  return g;
+function carMaterials() {
+  const P = (o) => new THREE.MeshPhysicalMaterial({ vertexColors: true, ...o }), S = (o) => new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
+  return {
+    paint: P({ color: '#8a0a16', metalness: 0.45, roughness: 0.5, clearcoat: 1, clearcoatRoughness: 0.03, envMapIntensity: 0.7 }),
+    glass: glassPatch(S({ color: '#0a1013', metalness: 0, roughness: 0.03, transparent: true, opacity: 0.6, envMapIntensity: 0.9, vertexColors: false })),
+    gap: S({ color: '#030303', roughness: 0.9 }),
+    plastic: S({ color: '#141416', roughness: 0.58, metalness: 0.1 }),
+    grille: S({ color: '#08080a', roughness: 0.5, metalness: 0.3 }),
+    shell: S({ color: '#0d0d0f', roughness: 0.85 }),
+    seat: S({ color: '#6b3a22', roughness: 0.62 }),
+    mirror: S({ color: '#e8eaee', metalness: 1, roughness: 0.03, vertexColors: false }),
+    chrome: S({ color: '#9a9ca2', metalness: 1, roughness: 0.18 }),
+    trim: S({ color: '#0a0a0b', roughness: 0.35, metalness: 0.4 }),
+    head: P({ color: '#d9dde2', roughness: 0.08, metalness: 0.2, clearcoat: 1, emissive: '#fff1d0', emissiveIntensity: 0.25, vertexColors: false }),
+    tail: P({ color: '#3a0306', roughness: 0.12, clearcoat: 1, emissive: '#ff1408', emissiveIntensity: 0.6, vertexColors: false }),
+    tyre: S({ color: '#0c0c0d', roughness: 0.88, vertexColors: false }),
+    rim: S({ color: '#b9bcc4', metalness: 1, roughness: 0.26, vertexColors: false }),
+    rimdark: S({ color: '#17181a', metalness: 0.7, roughness: 0.5, vertexColors: false }),
+    disc: S({ color: '#6f7074', metalness: 1, roughness: 0.38, vertexColors: false }),
+    caliper: S({ color: '#b98a1c', metalness: 0.35, roughness: 0.42, vertexColors: false }),
+  };
+}
+function contactShadow() {
+  // ombre de contact : ancre la voiture au sol (rectangle arrondi très flou, plus dense sous les roues)
+  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 128; const c = cv.getContext('2d');
+  c.filter = 'blur(7px)'; c.fillStyle = 'rgba(0,0,0,0.78)'; c.beginPath(); c.roundRect(15, 16, 34, 96, 10); c.fill();
+  c.filter = 'blur(4px)'; c.fillStyle = 'rgba(0,0,0,0.5)'; for (const [x, y] of [[17, 28], [47, 28], [17, 98], [47, 98]]) { c.beginPath(); c.ellipse(x, y, 5, 9, 0, 0, 7); c.fill(); }
+  const tex = new THREE.CanvasTexture(cv);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 5.8), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.8, polygonOffset: true, polygonOffsetFactor: -2 }));
+  m.rotation.x = -Math.PI / 2; m.rotation.z = Math.PI; m.position.y = 0.035; m.renderOrder = 2; return m;
 }
 
-export function buildCarModel() {
-  const car = new THREE.Group(); car.name = 'car';
-  const paint = new THREE.MeshPhysicalMaterial({ color: '#5a0a16', metalness: 0.35, roughness: 0.34, clearcoat: 1, clearcoatRoughness: 0.06 });
-  const glass = new THREE.MeshPhysicalMaterial({ color: '#0b0f14', metalness: 0.2, roughness: 0.04, clearcoat: 1, clearcoatRoughness: 0.02 });
-  const dark = new THREE.MeshStandardMaterial({ color: '#15161a', roughness: 0.6, metalness: 0.3 });
-  const tyre = new THREE.MeshStandardMaterial({ color: '#0e0e10', roughness: 0.85 });
-  const rim = new THREE.MeshStandardMaterial({ color: '#7d8087', roughness: 0.38, metalness: 0.9 });
-  const headMat = new THREE.MeshStandardMaterial({ color: '#f5f3e8', emissive: '#fff2c8', emissiveIntensity: 0.2 });
-  const tailMat = new THREE.MeshStandardMaterial({ color: '#3a0508', emissive: '#ff1a1a', emissiveIntensity: 0.5 });
-
-  // carrosserie : profil vu de côté, extrudé sur la largeur
-  const body = extrudeSide(profile([[-2.15, 0.3], [-2.2, 0.62], [-1.95, 0.82], [-1.15, 0.86], [1.0, 0.86], [1.95, 0.7], [2.22, 0.52], [2.18, 0.3]]), 1.84, 0.1);
-  const bodyMesh = new THREE.Mesh(body, paint); bodyMesh.castShadow = true; car.add(bodyMesh);
-  // habitacle vitré
-  const cabin = extrudeSide(profile([[-1.2, 0.8], [-0.7, 1.28], [0.45, 1.3], [1.0, 0.82]]), 1.58, 0.08);
-  const cabinMesh = new THREE.Mesh(cabin, glass); cabinMesh.castShadow = true; car.add(cabinMesh);
-  // toit peint
-  const roof = new RoundedBoxGeometry(1.4, 0.05, 1.05, 2, 0.02); roof.translate(0, 1.355, -0.12);
-  const roofMesh = new THREE.Mesh(roof, paint); car.add(roofMesh);
-  // bas de caisse, pare-chocs, aileron
-  const skirt = new RoundedBoxGeometry(1.9, 0.12, 4.3, 2, 0.04); skirt.translate(0, 0.27, 0);
-  car.add(new THREE.Mesh(skirt, dark));
-  const spoiler = new RoundedBoxGeometry(1.6, 0.05, 0.36, 2, 0.02); spoiler.translate(0, 1.04, -2.12);
-  const sm = new THREE.Mesh(spoiler, paint); sm.castShadow = true; car.add(sm);
-  [-0.6, 0.6].forEach((x) => { const st = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.22, 0.12), dark); st.position.set(x, 0.93, -2.1); car.add(st); });
-  // feux
-  const head = new RoundedBoxGeometry(0.5, 0.11, 0.1, 2, 0.03);
-  [-0.62, 0.62].forEach((x) => { const h = new THREE.Mesh(head, headMat); h.position.set(x, 0.62, 2.2); h.rotation.x = -0.2; car.add(h); });
-  const tail = new RoundedBoxGeometry(1.55, 0.09, 0.08, 2, 0.03);
-  const t = new THREE.Mesh(tail, tailMat); t.position.set(0, 0.7, -2.22); t.rotation.x = 0.25; car.add(t);
-
-  // roues : pivot (direction) > rotation (roulis) ; les jantes tournent avec le pneu
+// Charge le GLB et monte la voiture : car > body (pièces nommées) + 4 x [pivot (direction) > spin (rotation) > roue] + étriers.
+// userData : { wheels, parts { nom: Mesh }, mats, headMat, tailMat }
+export async function loadCarModel(url) {
+  const gltf = await gltfLoader.loadAsync(url);
+  const mats = carMaterials(), car = new THREE.Group(), body = new THREE.Group(), parts = {}; car.name = 'car'; body.name = 'body';
+  let wheelSrc, brakeSrc;
+  for (const node of [...gltf.scene.children]) {
+    node.traverse((o) => { if (o.isMesh) { const old = o.material; o.material = mats[old.name] || mats.plastic; old.dispose(); o.castShadow = o.material !== mats.glass; o.receiveShadow = false; } });
+    if (node.name === 'wheel') wheelSrc = node; else if (node.name === 'brake') brakeSrc = node;
+    else { parts[node.name] = node; body.add(node); }
+  }
+  for (const n of ['windshield', 'rear_window', 'window_L', 'window_R', 'quarter_window_L', 'quarter_window_R']) if (parts[n]) parts[n].traverse((o) => { o.renderOrder = 3; });
+  car.add(body);
   const wheels = [];
-  const tyreGeo = new THREE.CylinderGeometry(WHEEL_R, WHEEL_R, 0.34, 28); tyreGeo.rotateZ(Math.PI / 2);
-  const rimGeo = new THREE.CylinderGeometry(WHEEL_R * 0.52, WHEEL_R * 0.52, 0.352, 20); rimGeo.rotateZ(Math.PI / 2);
-  const hubGeo = new THREE.BoxGeometry(0.32, 0.06, 0.5); // branches de jante
-  [[WX, WZ_F, true], [-WX, WZ_F, true], [WX, WZ_R, false], [-WX, WZ_R, false]].forEach(([x, z, front]) => {
+  for (const [x, z, front] of [[WX_F, WZ_F, true], [-WX_F, WZ_F, true], [WX_R, WZ_R, false], [-WX_R, WZ_R, false]]) {
     const pivot = new THREE.Group(); pivot.position.set(x, WHEEL_R, z);
-    const spin = new THREE.Group(); pivot.add(spin);
-    const tm = new THREE.Mesh(tyreGeo, tyre); tm.castShadow = true; spin.add(tm);
-    spin.add(new THREE.Mesh(rimGeo, rim));
-    for (let i = 0; i < 3; i++) { const sp = new THREE.Mesh(hubGeo, dark); sp.rotation.x = (i * Math.PI) / 3; sp.position.x = x > 0 ? 0.01 : -0.01; spin.add(sp); }
-    car.add(pivot); wheels.push({ pivot, spin, front, x, z });
-  });
-  // ombre de contact : ancre la voiture au sol (douce, sous la caisse)
-  const cv = document.createElement('canvas'); cv.width = cv.height = 64; const cx = cv.getContext('2d');
-  const gr = cx.createRadialGradient(32, 32, 4, 32, 32, 32); gr.addColorStop(0, 'rgba(0,0,0,0.85)'); gr.addColorStop(0.6, 'rgba(0,0,0,0.35)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
-  cx.fillStyle = gr; cx.fillRect(0, 0, 64, 64);
-  const blob = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 5.6), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -2 }));
-  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.04; blob.renderOrder = 2; car.add(blob);
-  car.userData = { wheels, headMat, tailMat };
+    const side = new THREE.Group(); if (x < 0) side.rotation.y = Math.PI; pivot.add(side); // la roue du GLB a sa face extérieure vers +x
+    const spin = new THREE.Group(); side.add(spin); spin.add(wheelSrc.clone()); side.add(brakeSrc.clone());
+    car.add(pivot); wheels.push({ pivot, spin, front, x, z, dir: x < 0 ? -1 : 1 });
+  }
+  car.add(contactShadow());
+  car.userData = { wheels, parts, mats, body, headMat: mats.head, tailMat: mats.tail };
   return car;
+}
+export function disposeCarModel(car) {
+  car.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); if (o.material.map) o.material.map.dispose(); } });
+  for (const m of Object.values(car.userData.mats)) m.dispose();
 }
 
 // ---------------------------------------------------------------- Physique arcade
 // Le véhicule garde sa vitesse monde quand il tourne : c'est ce qui donne la dérive (le grip rattrape ensuite la vitesse latérale).
 export class Car {
-  constructor() {
-    this.model = buildCarModel();
-    this.grad = { x: 0, z: 0 };
+  constructor(model) {
+    this.model = model; this.parts = model.userData.parts;
+    this.grad = { x: 0, z: 0 }; this.surf = { type: 'grass', grip: 1, drag: 0.11, dust: [0.56, 0.48, 0.38], water: 0 };
+    this.rpm = 0.12; this.gear = 1;
     this.reset();
   }
   reset() {
@@ -107,7 +115,8 @@ export class Car {
         if (vl > 0.8) { a -= inp.brake * 27; this.braking = true; }
         else { a -= inp.brake * 7.5 * Math.max(0, 1 - Math.max(-vl, 0) / 11); this.reverse = true; }
       }
-      a -= vl * 0.11 + Math.sign(vl) * Math.min(0.9, Math.abs(vl) * 2);
+      surface(this.x, this.z, this.surf);
+      a -= vl * this.surf.drag + Math.sign(vl) * Math.min(0.9, Math.abs(vl) * 2);
       if (inp.throttle < 0.01 && inp.brake < 0.01 && Math.abs(vl) < 0.6) vl *= Math.exp(-4 * dt);
       gradient(this.x, this.z, this.grad);
       a -= G * 0.9 * (this.grad.x * fx + this.grad.z * fz);
@@ -127,13 +136,13 @@ export class Car {
     this.yaw += this.yawRate * dt;
     fx = Math.sin(this.yaw); fz = Math.cos(this.yaw); rx = fz; rz = -fx;
     vl = wx * fx + wz * fz; vlat = wx * rx + wz * rz;
-    const grip = ground ? (inp.hand ? 1.3 : 7.2) : 0.15;
+    const grip = ground ? (inp.hand ? 1.3 : 7.2 * this.surf.grip) : 0.15;
     this.slip = Math.abs(vlat);
     vlat *= Math.exp(-grip * dt);
     this.vx = fx * vl + rx * vlat; this.vz = fz * vl + rz * vlat;
     this.x += this.vx * dt; this.z += this.vz * dt;
     // collisions : trois cercles (avant, centre, arrière) contre troncs et rochers
-    for (const off of [1.4, 0, -1.4]) {
+    for (const off of [1.35, 0, -1.3]) {
       const px = this.x + fx * off, pz = this.z + fz * off;
       colliders.query(px, pz, (c) => {
         const dx = px - c.x, dz = pz - c.z, d = Math.hypot(dx, dz), min = c.r + 1.0;
@@ -164,6 +173,7 @@ export class Car {
   applyVisual(dt, inp) {
     const m = this.model, fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), rx = fz, rz = -fx; // rx,rz = côté +x local
     const hAt = (lx, lz) => height(this.x + fx * lz + rx * lx, this.z + fz * lz + rz * lx);
+    this.gearbox(dt, inp);
     const hF = (hAt(WX, WZ_F) + hAt(-WX, WZ_F)) / 2, hR = (hAt(WX, WZ_R) + hAt(-WX, WZ_R)) / 2;
     const hL = (hAt(WX, WZ_F) + hAt(WX, WZ_R)) / 2, hRt = (hAt(-WX, WZ_F) + hAt(-WX, WZ_R)) / 2;
     let pT = -Math.atan2(hF - hR, WZ_F - WZ_R), rT = Math.atan2(hL - hRt, 2 * WX);
@@ -180,13 +190,25 @@ export class Car {
     m.rotation.order = 'YXZ'; m.rotation.set(this.pitch, this.yaw, this.roll);
     this.spin += (this.speed / WHEEL_R) * dt;
     for (const w of m.userData.wheels) {
-      w.spin.rotation.x = this.spin;
+      w.spin.rotation.x = this.spin * w.dir;
       if (w.front) w.pivot.rotation.y = this.steer;
       const wy = hAt(w.x, w.z) - m.position.y; // hauteur du sol sous la roue, dans le repère de la voiture
-      w.pivot.position.y = this.grounded ? Math.max(0.14, Math.min(0.56, WHEEL_R + wy * 0.6)) : 0.22;
+      w.pivot.position.y = this.grounded ? Math.max(0.27, Math.min(0.41, WHEEL_R + wy * 0.6)) : 0.27;
     }
     // feux de frein
-    const { tailMat } = m.userData; tailMat.emissiveIntensity = this.braking ? 3 : 0.5;
+    const { tailMat } = m.userData; tailMat.emissiveIntensity = this.braking ? 4.5 : 0.6 + 0.9 * (this.night || 0);
+  }
+
+  // Boîte automatique à six rapports : donne le régime (0..1) et le rapport (-1 en marche arrière) au son.
+  gearbox(dt, inp) {
+    const v = Math.abs(this.speed), TOP = [0, 11, 18, 26, 34, 41, 48];
+    if (this.reverse || this.speed < -0.5) { this.gear = -1; this.rpm += (Math.min(1, 0.12 + v / 11) - this.rpm) * Math.min(1, dt * 10); return; }
+    if (this.gear < 1) this.gear = 1;
+    let r = v / TOP[this.gear];
+    if (r > 0.9 && this.gear < 6) this.gear++; else if (this.gear > 1 && v / TOP[this.gear - 1] < 0.52) this.gear--;
+    r = v / TOP[this.gear];
+    const launch = this.gear === 1 ? inp.throttle * 0.3 * Math.max(0, 1 - v / 6) : 0;
+    this.rpm += (Math.min(1, Math.max(0.12, 0.12 + 0.88 * r + launch)) - this.rpm) * Math.min(1, dt * 12);
   }
 }
-export const CAR_DIMS = { WHEELBASE, TRACK, WHEEL_R, WZ_F, WZ_R, WX };
+export const CAR_DIMS = { WHEELBASE, WHEEL_R, WZ_F, WZ_R, WX };
