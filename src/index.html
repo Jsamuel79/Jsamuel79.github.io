@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Open world</title>
+<meta name="description" content="A small open world in the browser: a hill, a moving sun, a car you can drive.">
+<meta name="theme-color" content="#0b0d12">
+<style>
+  :root { --ink: #0b0d12; --cream: #f1e6d6; --cream-2: #cbbfae; --red: #b3243a; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--cream); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; overflow: hidden; overscroll-behavior: none; }
+  canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; touch-action: none; outline: none; }
+  .hud { position: fixed; pointer-events: none; text-shadow: 0 1px 6px rgba(0,0,0,.55); }
+  #brand { left: 18px; top: 14px; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--cream-2); }
+  #time { right: 18px; top: 14px; font-size: 18px; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
+  #speedbox { left: 18px; bottom: 18px; display: flex; align-items: baseline; gap: 8px; }
+  #speed { font-size: 56px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 2.2ch; text-align: right; }
+  #speedbox small { font-size: 13px; letter-spacing: .1em; color: var(--cream-2); text-transform: uppercase; }
+  #bar-wrap { position: absolute; left: 0; right: 0; bottom: -8px; height: 3px; background: rgba(241,230,214,.2); }
+  #bar-speed { height: 100%; background: var(--red); transform-origin: left; transform: scaleX(0); }
+  #hint { left: 50%; bottom: 20px; transform: translateX(-50%); padding: 8px 14px; font-size: 13px; color: var(--cream); background: rgba(11,13,18,.55); border-radius: 999px; white-space: nowrap; transition: opacity .8s; }
+  #hint.off { opacity: 0; }
+  #hint kbd { font: inherit; border: 1px solid rgba(241,230,214,.45); border-radius: 4px; padding: 0 5px; margin: 0 1px; }
+  #note { left: 18px; top: 40px; font-size: 12px; color: var(--cream-2); }
+  #touch { position: fixed; inset: 0; pointer-events: none; display: none; }
+  @media (pointer: coarse) {
+    #touch { display: block; } #hint { display: none; }
+    #speedbox { left: auto; right: 18px; bottom: auto; top: 44px; } #speed { font-size: 34px; }
+  }
+  #pad { position: absolute; left: max(22px, env(safe-area-inset-left)); bottom: max(26px, env(safe-area-inset-bottom)); width: 132px; height: 132px; border-radius: 50%; background: rgba(241,230,214,.12); border: 1px solid rgba(241,230,214,.35); pointer-events: auto; touch-action: none; display: grid; place-items: center; }
+  #knob { width: 56px; height: 56px; border-radius: 50%; background: rgba(241,230,214,.7); }
+  .tb { position: absolute; right: max(22px, env(safe-area-inset-right)); pointer-events: auto; touch-action: none; width: 66px; height: 66px; border-radius: 50%; background: rgba(11,13,18,.55); color: var(--cream); border: 1px solid rgba(241,230,214,.4); font: 600 12px system-ui, sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+  #btn-drift { bottom: max(30px, env(safe-area-inset-bottom)); width: 84px; height: 84px; } #btn-reset { bottom: 130px; width: 52px; height: 52px; font-size: 20px; } #btn-time { bottom: 196px; width: 52px; height: 52px; font-size: 18px; }
+  #credits { right: 18px; bottom: 8px; font-size: 11px; color: var(--cream-2); opacity: .7; }
+  @media (pointer: coarse) { #credits { display: none; } }
+  #load { position: fixed; inset: 0; background: var(--ink); display: grid; place-content: center; justify-items: center; gap: 18px; transition: opacity .6s; z-index: 5; }
+  #load.done { opacity: 0; pointer-events: none; }
+  #load p { margin: 0; font-size: 13px; letter-spacing: .18em; text-transform: uppercase; color: var(--cream-2); }
+  #load .track { width: 180px; height: 2px; background: rgba(241,230,214,.18); overflow: hidden; }
+  #bar { height: 100%; background: var(--cream); transform-origin: left; transform: scaleX(.05); transition: transform .25s; }
+  #fail { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; background: var(--ink); z-index: 6; }
+  #fail[hidden], #load[hidden], #note[hidden] { display: none; }
+  @media (prefers-reduced-motion: reduce) { #load, #hint, #bar { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" aria-label="3D world: a hill, a moving sun and a car you can drive with the arrow keys or WASD"></canvas>
+<div class="hud" id="brand">Open world</div>
+<div class="hud" id="time">07:00</div>
+<div class="hud" id="note" hidden>Reduced motion: the sun is fixed. Press T to change the hour.</div>
+<div class="hud" id="speedbox"><span id="speed">0</span><small>km/h</small><div id="bar-wrap"><div id="bar-speed"></div></div></div>
+<div class="hud" id="hint"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows to drive · <kbd>Space</kbd> drift · <kbd>R</kbd> reset · <kbd>T</kbd> time of day</div>
+<div class="hud" id="credits">three.js r187 · everything is generated, no external assets</div>
+<div id="touch" aria-hidden="false">
+  <div id="pad" role="application" aria-label="Driving stick"><div id="knob"></div></div>
+  <button class="tb" id="btn-drift" type="button">Drift</button>
+  <button class="tb" id="btn-reset" type="button" aria-label="Reset the car">&#8634;</button>
+  <button class="tb" id="btn-time" type="button" aria-label="Change the time of day">&#9788;</button>
+</div>
+<div id="load" role="status"><p>Loading</p><div class="track"><div id="bar"></div></div></div>
+<div id="fail" hidden><div><p>This page needs WebGL 2, which this browser or device does not provide.</p></div></div>
+<noscript><div style="position:fixed;inset:0;display:grid;place-content:center;background:#0b0d12;color:#f1e6d6;text-align:center;padding:24px;z-index:9">This page needs JavaScript.</div></noscript>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

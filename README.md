@@ -1,36 +1,15 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# jsamuel79.github.io
 
-## Getting Started
+A small open world in the browser, built for fun: a hill, a sun that rises and sets, stars at night,
+fireflies, dust, and a car you can drive (keyboard or on-screen stick).
 
-First, run the development server:
+- **Stack:** [three.js](https://threejs.org) r187 (MIT), bundled with esbuild. No CDN, no external assets:
+  the terrain, grass, trees, sky and car are all generated in code.
+- **Controls:** `W A S D` / arrows to drive, `Space` drift, `R` reset, `T` time of day. On a phone: left stick, DRIFT button.
+- **Performance:** one instanced draw per kind of object, GPU-animated grass and particles, adaptive resolution
+  and quality, paused when the tab is hidden. `prefers-reduced-motion` freezes the sun and stills the grass and stars.
+- **Source:** `src/`. Build: `npm install && npm run build` (writes `site/`). `site/` is committed and deployed as is
+  by `.github/workflows/pages.yml`.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The previous Next.js site (March 2026) is kept on the local branch `backup/ancien-nextjs-mars-2026`.
+The game at `/sanatorium/` is a separate repository and project page; it is not part of this repository.

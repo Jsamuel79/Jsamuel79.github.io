@@ -1,28 +1,8 @@
 {
-  "name": "portfolio",
-  "version": "0.1.0",
+  "name": "monde-ouvert",
   "private": true,
-  "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
-  },
-  "dependencies": {
-    "framer-motion": "^12.35.0",
-    "lucide-react": "^0.577.0",
-    "next": "16.1.6",
-    "react": "19.2.3",
-    "react-dom": "19.2.3",
-    "tailwindcss-animate": "^1.0.7"
-  },
-  "devDependencies": {
-    "@tailwindcss/postcss": "^4.2.1",
-    "autoprefixer": "^10.4.27",
-    "babel-plugin-react-compiler": "1.0.0",
-    "eslint": "^9",
-    "eslint-config-next": "16.1.6",
-    "postcss": "^8.5.8",
-    "tailwindcss": "^4.2.1"
-  }
+  "type": "module",
+  "description": "Petit monde ouvert 3D (three.js) pour jsamuel79.github.io. Projet personnel, sans assets externes.",
+  "scripts": { "build": "node build.mjs", "servir": "python3 -m http.server 8792 --bind 127.0.0.1 --directory site" },
+  "dependencies": { "three": "0.187.0", "esbuild": "^0.28.2" }
 }
