@@ -294,9 +294,9 @@ function frame(now) {
     camera.position.set(camPos.x, camY, camPos.z);
     camera.lookAt(car.x + Math.sin(camYaw) * 2.5, car.y + 1.1, car.z + Math.cos(camYaw) * 2.5);
   }
-  if (VIEW) { // vues de contrôle pour les captures : ?view=angle,distance,hauteur (angle en degrés autour de la voiture)
+  if (VIEW) { // vues de contrôle pour les captures : ?view=angle,distance,hauteur[,visée] (angle en degrés autour de la voiture, visée = mètres au-dessus de la voiture)
     const an = car.yaw + (VIEW[0] * Math.PI) / 180;
-    camera.position.set(car.x + Math.sin(an) * VIEW[1], car.model.position.y + VIEW[2], car.z + Math.cos(an) * VIEW[1]); camera.position.y = Math.max(camera.position.y, height(camera.position.x, camera.position.z) + 0.5); camera.lookAt(car.x, car.model.position.y + 0.6, car.z);
+    camera.position.set(car.x + Math.sin(an) * VIEW[1], car.model.position.y + VIEW[2], car.z + Math.cos(an) * VIEW[1]); camera.position.y = Math.max(camera.position.y, height(camera.position.x, camera.position.z) + 0.5); camera.lookAt(car.x, car.model.position.y + 0.6 + (VIEW[3] || 0), car.z);
   }
   const fov = VIEW ? 38 : 60 + (reduced ? 0 : Math.min(sp / 46, 1) * 9);
   if (Math.abs(fov - camera.fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }

@@ -14,6 +14,10 @@ export const gltfLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 // Le vernis garde ses reflets même sur une vitre presque transparente : l'opacité suit la luminance du reflet.
 function glassPatch(m) {
   m.onBeforeCompile = (sh) => {
+    // Le soleil du ciel HDR et l'éclat direct de la lampe solaire se reflétaient dans la lunette en grosses taches blanches :
+    // les deux reflets sont plafonnés en luminance (le ciel et le décor restent lisibles, le soleil devient un éclat doux).
+    sh.fragmentShader = sh.fragmentShader.replace('vec3 totalSpecular = reflectedLight.directSpecular + reflectedLight.indirectSpecular;',
+      'vec3 envSpec = reflectedLight.indirectSpecular; envSpec *= 0.32 / max(0.32, dot(envSpec, vec3(0.2126, 0.7152, 0.0722)));\n\tvec3 sunSpec = reflectedLight.directSpecular; sunSpec *= 0.12 / max(0.12, dot(sunSpec, vec3(0.2126, 0.7152, 0.0722)));\n\tvec3 totalSpecular = sunSpec + envSpec;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', 'diffuseColor.a = clamp(diffuseColor.a + dot(totalSpecular, vec3(0.12)), 0.0, 1.0);\n#include <opaque_fragment>');
   };
   return m;
@@ -22,7 +26,7 @@ function carMaterials() {
   const P = (o) => new THREE.MeshPhysicalMaterial({ vertexColors: true, ...o }), S = (o) => new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
   return {
     paint: P({ color: '#8a0a16', metalness: 0.45, roughness: 0.5, clearcoat: 1, clearcoatRoughness: 0.03, envMapIntensity: 0.7 }),
-    glass: glassPatch(S({ color: '#0a1013', metalness: 0, roughness: 0.03, transparent: true, opacity: 0.6, envMapIntensity: 0.9, vertexColors: false })),
+    glass: glassPatch(S({ color: '#0a1013', metalness: 0, roughness: 0.05, transparent: true, opacity: 0.6, envMapIntensity: 1.8, vertexColors: false })),
     gap: S({ color: '#030303', roughness: 0.9 }),
     plastic: S({ color: '#141416', roughness: 0.58, metalness: 0.1 }),
     grille: S({ color: '#08080a', roughness: 0.5, metalness: 0.3 }),
@@ -31,6 +35,8 @@ function carMaterials() {
     mirror: S({ color: '#4a4e55', metalness: 1, roughness: 0.06, vertexColors: false }),
     chrome: S({ color: '#9a9ca2', metalness: 1, roughness: 0.18 }),
     trim: S({ color: '#0a0a0b', roughness: 0.35, metalness: 0.4 }),
+    plate: S({ color: '#d6d4cc', roughness: 0.5 }),
+    reflector: S({ color: '#7a0608', roughness: 0.22 }),
     head: P({ color: '#d9dde2', roughness: 0.08, metalness: 0.2, clearcoat: 1, emissive: '#fff1d0', emissiveIntensity: 0.25, vertexColors: false }),
     tail: P({ color: '#3a0306', roughness: 0.12, clearcoat: 1, emissive: '#ff1408', emissiveIntensity: 0.6, vertexColors: false }),
     tyre: S({ color: '#0c0c0d', roughness: 0.88, vertexColors: false }),
@@ -76,7 +82,7 @@ export async function loadCarModel(url) {
   gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.18, 'rgba(255,255,255,0.45)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
   c2.fillStyle = gr; c2.fillRect(0, 0, 64, 64); const glowTex = new THREE.CanvasTexture(cv);
   const halo = (color, x, y, z, size) => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0, fog: false })); s.position.set(x, y, z); s.scale.setScalar(size); s.renderOrder = 6; s.visible = false; body.add(s); return s; };
-  const glow = { head: [halo('#fff0d0', 0.62, 0.56, 2.24, 1.5), halo('#fff0d0', -0.62, 0.56, 2.24, 1.5)], tail: [halo('#ff2a14', 0.55, 0.83, -2.3, 1.1), halo('#ff2a14', -0.55, 0.83, -2.3, 1.1)] };
+  const glow = { head: [halo('#fff0d0', 0.62, 0.56, 2.24, 1.5), halo('#fff0d0', -0.62, 0.56, 2.24, 1.5)], tail: [halo('#ff2a14', 0.63, 0.8, -2.29, 1.1), halo('#ff2a14', -0.63, 0.8, -2.29, 1.1)] };
   car.userData = { wheels, parts, mats, body, glow, headMat: mats.head, tailMat: mats.tail };
   return car;
 }

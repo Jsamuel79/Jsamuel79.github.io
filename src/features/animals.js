@@ -1,10 +1,10 @@
-// Animaux des prairies : vaches et chevaux (squelettes CC0 animés, peau lisse de outils/faune-blender.py), cerfs, renards et lapins (modélisés en code), oiseaux.
+// Animaux des prairies : vaches et chevaux (squelettes CC0 animés, peau lisse de outils/faune-blender.py), cerfs, renards et lapins (outils/petits-blender.py), oiseaux.
 // Ils broutent, marchent, s'arrêtent et s'écartent de la voiture, qui ne les atteint jamais (voir animals-brain.js).
 import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { createAnimal, stepAnimal, keepClear } from './animals-brain.js';
 import { COATS, coatIndex, sizeFor, useFar } from './animals-coats.js';
-import { CODE_SPECIES, makeCodeGeometry, makeCodeMaterial, makeCodeAnimal } from './animals-models.js';
+import { SMALL_SPECIES, prepareSmall, disposeSmall, makeSmallAnimal } from './animals-models.js';
 import { makeBirds } from './animals-birds.js';
 import { rng } from './desert-layout.js';
 
@@ -98,6 +98,14 @@ function glbActor(kind, gltf, material, size) {
   return { root, meshes, pose, mixer, detail };
 }
 
+function smallActor(kind, prepared, seed, size) {
+  const c = makeSmallAnimal(kind, prepared, seed), root = new THREE.Group();
+  root.add(c.root); root.scale.setScalar(size);
+  let isFar = false;
+  const detail = (distance) => { isFar = useFar(distance, isFar, SMALL_SPECIES[kind].far); c.detail(isFar); };
+  return { root, meshes: [c.root], pose: c.pose, detail };
+}
+
 let state = null;
 
 export default {
@@ -111,8 +119,10 @@ export default {
       gltfs[kind] = await ctx.loadGLTF(`models/${def.file}.glb`).catch((e) => { console.warn('animal model', def.file, e); return null; });
       if (gltfs[kind]) coats[kind] = await makeCoats(ctx, kind, gltfs[kind]);
     }));
-    const geos = {}, material = makeCodeMaterial();
-    for (const name of Object.keys(CODE_SPECIES)) geos[name] = makeCodeGeometry(name);
+    const small = {};
+    await Promise.all(Object.entries(SMALL_SPECIES).map(async ([kind, def]) => {
+      try { small[kind] = prepareSmall(kind, await ctx.loadGLTF(`models/${def.file}.glb`)); } catch (e) { console.warn('animal model', def.file, e); }
+    }));
 
     const list = [], g = { x: 0, z: 0 };
     for (const [kind, hx, hz, count] of HERDS) {
@@ -131,7 +141,7 @@ export default {
           const k = rank[kind] = (rank[kind] ?? -1) + 1;
           actor = glbActor(kind, gltfs[kind], coats[kind][coatIndex(kind, k)], sizeFor(k));
         }
-        else { const c = makeCodeAnimal(kind, geos[kind], material, list.length * 1.7); actor = { root: c.root, meshes: [c.root], pose: c.pose }; }
+        else { if (!small[kind]) continue; actor = smallActor(kind, small[kind], list.length * 1.7, sizeFor(n)); }
         const holder = new THREE.Group(); holder.rotation.order = 'YXZ'; holder.add(actor.root); holder.name = kind;
         group.add(holder);
         const a = createAnimal(kind, x, z, rand);
@@ -141,7 +151,7 @@ export default {
     }
     const birds = makeBirds(FLOCKS, terrain.height);
     scene.add(group, birds.mesh);
-    state = { group, list, birds, world, gltfs, coats, geos, material, frustum: new THREE.Frustum(), proj: new THREE.Matrix4(), sphere: new THREE.Sphere(new THREE.Vector3(), 2.2), right: new THREE.Vector3(), soundT: 0, callT: 6, birdT: 3, quiet: 0 };
+    state = { group, list, birds, world, gltfs, coats, small, frustum: new THREE.Frustum(), proj: new THREE.Matrix4(), sphere: new THREE.Sphere(new THREE.Vector3(), 2.2), right: new THREE.Vector3(), soundT: 0, callT: 6, birdT: 3, quiet: 0 };
   },
 
   update(dt, ctx) {
@@ -232,8 +242,8 @@ export default {
     for (const o of st.list) { o.actor.mixer?.stopAllAction(); for (const m of o.actor.meshes) m.skeleton?.dispose(); }
     for (const gltf of Object.values(st.gltfs)) gltf?.scene.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
     for (const m of Object.values(st.coats).flat()) { m.map?.dispose(); m.dispose(); }
-    for (const geo of Object.values(st.geos)) geo.dispose();
-    st.material.dispose(); st.birds.dispose();
+    for (const prepared of Object.values(st.small)) disposeSmall(prepared);
+    st.birds.dispose();
     ctx.audio.ambience?.('forest', 0);
   },
 };

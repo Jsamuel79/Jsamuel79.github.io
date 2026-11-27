@@ -9,11 +9,11 @@ export const KINDS = [
   // les rochers allongés ont une collision faite de deux cercles le long de leur axe X (« long »)
   { name: 'boulders', file: 'rocher-desert-1', count: 12, hit: 0.62, long: 0.6, room: 4, slope: 0.75, sink: 0.16, tilt: 0.8, scale: [0.9, 1.9], shadow: 'rock' },
   { name: 'block', file: 'rocher-desert-2', count: 20, hit: 0.52, room: 2.6, slope: 0.75, sink: 0.1, tilt: 0.8, scale: [0.7, 1.5], shadow: 'rock' },
-  { name: 'snag', file: 'tronc-sec', count: 7, hit: 0.14, room: 2.6, slope: 0.55, sink: 0.1, tilt: 0.25, scale: [0.8, 1.35], shadow: 'post', tint: [0.72, 0.58, 0.46] },
+  { name: 'snag', file: 'tronc-sec', count: 7, hit: 0.17, room: 2.6, slope: 0.55, sink: 0.1, tilt: 0.25, scale: [0.8, 1.35], shadow: 'post', tint: [0.8, 0.66, 0.52] },
   { name: 'pear', file: 'cactus-3', count: 18, hit: 0, room: 2, slope: 0.6, sink: 0.06, tilt: 0, scale: [0.7, 1.15], shadow: true, small: true },
   { name: 'barrel', file: 'cactus-boule', count: 34, hit: 0, room: 1.4, slope: 0.7, sink: 0.05, tilt: 0.4, scale: [0.6, 1.25], shadow: true, small: true },
   { name: 'bush', file: 'arbuste-sec', count: 20, hit: 0, room: 1.6, slope: 0.8, sink: 0.07, tilt: 0.6, scale: [0.6, 1.3], shadow: false, small: true },
-  { name: 'branches', file: 'branches-seches', count: 12, hit: 0, room: 1.4, slope: 0.7, sink: 0.04, tilt: 1, scale: [0.8, 1.4], shadow: false, small: true },
+  { name: 'branches', file: 'branches-seches', count: 12, hit: 0, room: 1.4, slope: 0.7, sink: 0.04, tilt: 1, scale: [0.8, 1.4], shadow: false, small: true, tint: [1.7, 1.45, 1.15] }, // bois blanchi
 ];
 
 export function rng(seed) {

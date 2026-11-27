@@ -163,9 +163,9 @@ void main() {
 const WIND_FRAG = /* glsl */ `
 uniform vec3 uCol; varying float vA;
 void main() {
-  vec2 p = (gl_PointCoord - 0.5) * vec2(2.0, 8.0); // traînée couchée
-  float a = max(0.0, 1.0 - length(p)) * vA * 0.8;
-  if (a < 0.01) discard;
+  vec2 p = (gl_PointCoord - 0.5) * vec2(2.0, 16.0); // traînée couchée, très fine : un voile, pas des pastilles
+  float a = max(0.0, 1.0 - length(p)) * vA * 0.38;
+  if (a < 0.008) discard;
   gl_FragColor = vec4(uCol, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

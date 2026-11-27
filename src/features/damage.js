@@ -164,7 +164,7 @@ export function creases(hit, sev) {
   if (hit.zone === 'rear' || sev < 0.35) return [];
   const headOn = Math.abs(hit.x) < 0.35, sides = headOn ? [1, -1] : [Math.sign(hit.x)], k = headOn ? 0.7 : 1;
   return sides.flatMap((s) => [
-    { at: [s * 0.68, 1.12, 0.3], radius: 0.5, dir: [-s * 0.55, -0.75, -0.35], depth: k * (0.04 + 0.09 * sev) }, // montant et bord du toit
+    { at: [s * 0.68, 1.24, 0.3], radius: 0.5, dir: [-s * 0.55, -0.75, -0.35], depth: k * (0.04 + 0.09 * sev) }, // montant et bord du toit
     { at: [s * 0.9, 0.9, -1.5], radius: 0.55, dir: [-s * 0.95, -0.3, 0], depth: k * (0.05 + 0.09 * sev) },      // aile arrière
     ...(hit.zone === 'front' ? [{ at: [s * 0.86, 0.82, 1.15], radius: 0.45, dir: [s * 0.35, 0.93, 0], depth: k * (0.05 + 0.08 * sev) }] : []), // aile avant qui se bombe
   ]);

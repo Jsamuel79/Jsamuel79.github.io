@@ -60,6 +60,8 @@ async function build(ctx, group) {
     gltf.scene.updateMatrixWorld(true);
     gltf.scene.traverse((o) => {
       if (!o.isMesh) return;
+      // feuillage découpé : un seuil plus bas évite qu'il se réduise à quelques points avec la distance
+      if (o.material.alphaTest > 0) o.material.alphaTest = 0.22;
       const mesh = new THREE.InstancedMesh(o.geometry, o.material, items.length);
       items.forEach((it, i) => {
         n.set(it.nx, 1, it.nz).normalize();
@@ -149,7 +151,7 @@ export default {
         camera.getWorldDirection(st.dir);
         u.uCenter.value.set(camera.position.x + st.dir.x * 16, camera.position.z + st.dir.z * 16);
         u.uTime.value = t % 600; u.uScale.value = scale; u.uFogD.value = env.fogDensity;
-        u.uCol.value.setRGB(1.15, 0.86, 0.5).multiplyScalar(light);
+        u.uCol.value.setRGB(0.95, 0.7, 0.4).multiplyScalar(light);
       }
     }
 

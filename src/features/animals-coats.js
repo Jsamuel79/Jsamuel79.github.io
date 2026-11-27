@@ -14,4 +14,4 @@ export const sizeFor = (n) => 0.94 + ((n * 0.618034 + 0.5) % 1) * 0.12;
 
 export const LOD_FAR = 34; // m : au-delà, maillage allégé (environ 2 100 triangles au lieu de 8 000)
 export const LOD_MARGIN = 3; // marge qui évite le clignotement autour du seuil
-export const useFar = (distance, wasFar) => distance > LOD_FAR + (wasFar ? -LOD_MARGIN : LOD_MARGIN);
+export const useFar = (distance, wasFar, limit = LOD_FAR) => distance > limit + (wasFar ? -LOD_MARGIN : LOD_MARGIN);

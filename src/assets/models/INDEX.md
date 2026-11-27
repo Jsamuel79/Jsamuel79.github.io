@@ -1,6 +1,6 @@
 # Modèles 3D (src/assets/models/)
 
-28 fichiers (27 GLB et une texture), 3,9 Mo au total. Tous CC0 : voir `../PROVENANCE-3d.md`.
+29 fichiers (28 GLB et une texture), 4,3 Mo au total. Tous CC0 : voir `../PROVENANCE-3d.md`.
 
 ## Chargement
 
@@ -36,22 +36,22 @@ const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 | `vache.glb` | 0,71 × 1,61 × 2,72 | 8040 (loin : 2112) | 410 | Idle (6,29 s), Jump (1,75 s), Run (1,46 s), Walk (3,38 s), WalkSlow (2,13 s) | meshopt_compression, texture_webp, mesh_quantization | Peau lisse à robe peinte (pie noire), cornes, pis, toupillon. Nœuds `robe` (près) et `robe_loin` sur le même squelette. |
 | `vache-rousse.webp` | texture 1024 px | - | 88 | - | - | Seconde robe (pie rouge) à appliquer sur le matériau de `vache.glb` (`flipY = false`, sRGB). |
 | `cheval.glb` | 0,62 × 2,17 × 2,74 | 8480 (loin : 2117) | 394 | Idle (6,29 s), Jump (1,54 s), Run (0,88 s), Walk (2,71 s), WalkSlow (2,04 s) | meshopt_compression, texture_webp, mesh_quantization | Peau lisse à robe baie, crinière, toupet et queue en mèches. Mêmes nœuds `robe` / `robe_loin`. |
-| `cerf.glb` | 1,00 × 1,35 × 1,05 | 760 | 43 | Idle (1,00 s), Walk (0,50 s), Run (0,25 s), Eat (0,50 s) | meshopt_compression, texture_webp, mesh_quantization | Style cubique « jouet » (provisoire). |
-| `renard.glb` | 0,47 × 0,62 × 0,85 | 568 | 41 | Idle (1,00 s), Walk (0,50 s), Run (0,25 s), Eat (0,50 s) | meshopt_compression, texture_webp, mesh_quantization | Style cubique « jouet » (provisoire). |
-| `lapin.glb` | 0,27 × 0,42 × 0,28 | 575 | 38 | Idle (1,00 s), Walk (0,50 s), Run (0,25 s), Eat (0,50 s) | meshopt_compression, texture_webp, mesh_quantization | Style cubique « jouet » (provisoire). |
+| `cerf.glb` | 0,66 × 2,04 × 1,73 | 3828 (loin : 1240) | 100 | aucune (allures en code) | meshopt_compression, texture_webp, mesh_quantization | Création originale : peau lisse, robe peinte, bois. Nœuds `robe` et `robe_loin`, sans squelette. |
+| `renard.glb` | 0,21 × 0,64 × 1,38 | 2804 (loin : 772) | 95 | aucune (allures en code) | idem | Même construction. Échelle 1,12 appliquée par le code. |
+| `lapin.glb` | 0,19 × 0,42 × 0,47 | 2004 (loin : 592) | 91 | aucune (allures en code) | idem | Même construction. Échelle 1,15 appliquée par le code. |
 
 ## Désert
 
 | Fichier | X × Y × Z (m) | Triangles | Ko | Animations | Extensions | Notes |
 |---|---|---|---|---|---|---|
-| `cactus-1.glb` | 1,24 × 3,00 × 1,86 | 720 | 20 | - | meshopt_compression | Grand cactus à bras (saguaro). |
-| `cactus-2.glb` | 0,63 × 2,20 × 1,47 | 1184 | 33 | - | meshopt_compression | Cactus à bras fleuri. |
-| `cactus-3.glb` | 0,10 × 1,20 × 0,80 | 1152 | 31 | - | meshopt_compression | Figuier de Barbarie (plat). |
-| `cactus-boule.glb` | 0,38 × 0,70 × 0,39 | 434 | 16 | - | meshopt_compression | Cactus tonneau à épines. |
+| `cactus-1.glb` | 1,19 × 3,04 × 0,66 | 1078 | 55 | - | meshopt_compression, texture_webp, mesh_quantization | Saguaro à côtes, aiguillons peints, petites fleurs blanches. |
+| `cactus-2.glb` | 1,11 × 2,25 × 0,94 | 1230 | 58 | - | idem | Cierge à cinq tiges (« tuyaux d'orgue »). |
+| `cactus-3.glb` | 0,73 × 1,18 × 0,35 | 1080 | 25 | - | idem | Figuier de Barbarie : raquettes et figues. |
+| `cactus-boule.glb` | 0,43 × 0,61 × 0,43 | 590 | 42 | - | idem | Cactus tonneau à côtes, couronne d'aiguillons. |
 | `rocher-desert-1.glb` | 2,52 × 0,88 × 1,23 | 3500 | 417 | - | meshopt_compression, texture_webp | Amas de blocs, photogrammétrie. |
 | `rocher-desert-2.glb` | 1,36 × 0,53 × 0,75 | 2500 | 202 | - | meshopt_compression, texture_webp | Bloc bas, photogrammétrie. |
 | `arbre-carquois.glb` | 1,90 × 3,20 × 1,92 | 18000 | 393 | - | meshopt_compression, texture_webp | Arbre carquois (le plus lourd en triangles : l’instancier avec parcimonie). |
-| `tronc-sec.glb` | 0,30 × 1,99 × 0,27 | 2992 | 131 | - | meshopt_compression, texture_webp | Tronc mort debout. |
+| `tronc-sec.glb` | 0,73 × 2,10 × 1,18 | 2978 | 101 | - | meshopt_compression, texture_webp, mesh_quantization | Tronc mort debout à branches cassées. |
 | `branches-seches.glb` | 0,32 × 0,34 × 1,30 | 2499 | 223 | - | meshopt_compression, texture_webp | Branche morte au sol. |
 | `arbuste-sec.glb` | 0,78 × 0,80 × 0,70 | 6287 | 231 | - | meshopt_compression, texture_webp | Buisson sec, matériaux alphaMode MASK double face. |
 
@@ -67,6 +67,21 @@ const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
 Cônes de chantier et bottes de paille : faits en code (`features/props-shapes.js`, `features/props-looks.js`), sans fichier.
 
+## Refaire les cactus, le tronc mort, le cerf, le renard et le lapin
+
+Depuis la racine du projet :
+
+```sh
+node outils/cactus.mjs                       # les quatre cactus (tout en code)
+node outils/arbre-mort.mjs                   # tronc-sec.glb, depuis models-source/ph-dead_quiver_trunk/
+taskset -c 8-10 nice blender -b -t 2 --factory-startup --python outils/petits-blender.py -- --sortie <brut> [--espece cerf|renard|lapin] [--apercu]
+node outils/petits.mjs <brut>
+```
+
+Les squelettes des petits animaux sont dans `features/animals-models.js` et les poids de peau sont calculés au chargement
+(`features/animals-skin.js`) : si l'anatomie change dans `petits-blender.py`, ajuster les os en même temps.
+Contrôle en jeu : `outils/capture-desert.mjs` (désert) et `outils/capture-faune.mjs` (animaux).
+
 ## Refaire la vache et le cheval
 
 Dimensions des deux modèles : pose de repos. Les originaux (`models-source/q-farm/x/FBX/`) ne sont pas modifiés ; Blender 5.3, puis Node :
@@ -77,7 +92,7 @@ blender -b -t 2 --factory-startup --python outils/faune-blender.py -- --espece c
 node outils/faune.mjs <brut>
 ```
 
-`outils/modeles-prep.mjs` contient encore les anciennes recettes `vache`, `cheval` et `cone` : le lancer sans préciser de nom écraserait les nouveaux modèles.
+`outils/modeles-prep.mjs` contient encore les anciennes recettes `vache`, `cheval`, `cone`, `cerf`, `renard`, `lapin`, `cactus-1`, `cactus-2`, `cactus-3`, `cactus-boule` et `tronc-sec` : le lancer sans préciser de nom écraserait les nouveaux modèles.
 
 ## Pas disponible en CC0 chez les trois sources autorisées (à modéliser)
 
@@ -87,6 +102,7 @@ node outils/faune.mjs <brut>
 - **Roseaux** et **rames** : remplacés par une herbe haute et une pagaie.
 - **Ossements** : non pris (facultatifs).
 
-## À retenter
+## Écarté
 
-Le « Ultimate Animated Animal Pack » de Quaternius (cerf, daim, renard, loup animés, CC0 d'après sa page, plus réaliste que les Cube Pets) et son « Survival Pack » ne sont distribués que par Google Drive, qui répondait « Quota exceeded » le 27/11/2026. Pages : https://quaternius.com/packs/ultimateanimatedanimals.html et https://quaternius.com/packs/survival.html. Vérifier le `License.txt` joint avant usage (Quaternius publie aussi des kits sous sa licence QAL, qui interdit la redistribution).
+L'« Ultimate Animated Animal Pack » de Quaternius n'a pas été nécessaire : le cerf, le renard et le lapin sont des créations
+originales, d'un style plus proche de la vache et du cheval.
