@@ -10,7 +10,8 @@ import { makeWake, makeWaterline, waterlineOutline } from './lake-wake.js';
 import { makeNight } from './lake-night.js';
 import { makeBirds } from './lake-birds.js';
 import { makePier, pierColliders, makeReeds, makeRipples } from './lake-scenery.js';
-import { padLayout, shoreLayout, cabinSpot } from './lake-layout.js';
+import { padLayout, shoreLayout, cabinSpot, cabinBlocks } from './lake-layout.js';
+import { rockLift, liftCamera } from './desert-sites.js';
 import { makePads, makeShore, makeBoulders, mossySources } from './lake-flora.js';
 import { makeCabin } from './lake-cabin.js';
 import { matteMaterial } from './lake-build.js';
@@ -142,6 +143,21 @@ function splash(ctx, x, z, size = 1) {
   S.ripples.add(x, z, 0.05, 0.55 * size, 1.1, 0.7);
   S.ripples.add(x, z, 0.05, 0.9 * size, 1.5, 0.45, 0.12);
   S.ripples.add(x, z, 0.05, 1.3 * size, 1.9, 0.25, 0.28);
+}
+
+// ---------------------------------------------------------------- Caméra et cabane
+// Même évitement que pour la roche du désert : la caméra monte en se rapprochant de la voiture, puis redescend en douceur.
+function keepCameraOut(dt, ctx) {
+  const { camera, car } = ctx, at = camera.position;
+  // module qui tient la caméra, ou vue du capot (solidaire de la voiture) : on n'y touche pas
+  if (ctx.state.cameraOverride || Math.hypot(at.x - car.x, at.z - car.z) < 3) { S.lift = 0; return; }
+  const lift = (reach) => rockLift(at, car, null, (x, y, z) => cabinBlocks(S.spot, x, y, z, car, reach));
+  // l'arrière visible si quelques crans suffisent ; sinon (voiture au pied du mur) au moins son milieu
+  const rear = lift(2), need = rear <= 6 ? rear : lift(0);
+  S.lift = need >= S.lift ? need : Math.max(need, S.lift - dt * 6);
+  if (S.lift <= 0) return;
+  liftCamera(at, car, S.lift, at);
+  camera.lookAt(car.x + Math.sin(car.yaw) * 1.5, car.y + 1, car.z + Math.cos(car.yaw) * 1.5);
 }
 
 // ---------------------------------------------------------------- Embarquer / débarquer
@@ -433,7 +449,7 @@ export default {
 
     S = {
       geo, root, pierView, reedMesh, pads, ripples, birds, boatView, tackle, fish, rope, owned, coarse,
-      shore, boulders, mossy: false, cabin, life, solids, tier: -1, view: new THREE.Vector3(),
+      shore, boulders, mossy: false, cabin, spot, lift: 0, life, solids, tier: -1, view: new THREE.Vector3(),
       rower, wake, waterline, night, boatPool, bobGlow, trip: null,
       beam: 1, headlights: ctx.scene.children.filter((o) => o.isSpotLight && o.color.getHex() === 0xfff0d0), // créés par main.js
       boat: makeBoat(geo.mooring), aboard: false, still: true,
@@ -464,6 +480,7 @@ export default {
     if (!S) return;
     const { geo, boat: b, ui } = S, { LAKE, WATER_Y } = geo, time = (S.time += dt), wave = (x, z) => waveHeight(x, z, ctx.env.time);
     if (S.trip) updateTrip(dt, ctx);
+    keepCameraOut(dt, ctx);
     const at = S.aboard ? b : ctx.car, far = Math.hypot(at.x - LAKE.x, at.z - LAKE.z);
     const near = Math.hypot(ctx.camera.position.x - LAKE.x, ctx.camera.position.z - LAKE.z);
     const level = clamp(1 - (far - LAKE.r) / 55, 0, 1);

@@ -11,7 +11,8 @@ export const WIND = { x: 0.96, z: 0.28 }; // même vent d'ouest que les dunes et
 // L'arche s'ouvre dans l'axe d'arrivée du chemin ; la mesa se voit à travers, depuis le bout du chemin.
 export const ARCH = { x: 80, z: -48, yaw: Math.atan2(0.94, -0.34), span: 13, height: 8.4 };
 export const MESA = { x: 113, z: -77, r: 7.2, h: 20, seed: 3, glyph: true }; // glyph : peintures sur sa face est
-export const SPIRE = { x: 128, z: -63, r: 2.1, h: 10, seed: 11 };
+// à l'écart du pied de dune à l'ouest : plus près, la voiture restait prise entre la roche devant et la pente derrière
+export const SPIRE = { x: 132, z: -62, r: 2.1, h: 10, seed: 11 };
 export const POND = { x: 116, z: -33, r: 11, level: 1.55 }; // cuvette naturelle entre deux dunes
 export const WELL = { x: 90, z: -81, r: 1.15 };
 // pans de mur en ruine : [x0, z0, x1, z1, hauteur au début, hauteur à la fin]
@@ -66,6 +67,22 @@ export function columnHits(spec, ground, around = 16, circle = spec.r > 4 ? 1.9 
   return out;
 }
 
+// Un seul cercle autour du pied d'une colonne étroite : tout le bas de la roche est dedans (le nez ou l'arrière n'y entre pas)
+// et son contour rond ne fait pas de creux où la voiture se coincerait.
+export function roundHit(spec, ground, around = 48) {
+  const base = footLevel(ground, spec), rim = [];
+  for (let i = 0; i < around; i++) {
+    const a = (i / around) * Math.PI * 2;
+    const r = Math.max(...[0.35, 0.7, 1.05, 1.4].map((up) => footRadius(spec, a, ground, base, up)));
+    rim.push({ x: spec.x + Math.cos(a) * r, z: spec.z + Math.sin(a) * r });
+  }
+  const far = (c) => rim.reduce((m, p) => (Math.hypot(p.x - c.x, p.z - c.z) > Math.hypot(m.x - c.x, m.z - c.z) ? p : m));
+  const c = { x: spec.x, z: spec.z }; // plus petit cercle englobant, par approches successives
+  for (let i = 1; i <= 200; i++) { const p = far(c); c.x += (p.x - c.x) / (i + 1); c.z += (p.z - c.z) / (i + 1); }
+  const p = far(c);
+  return { x: c.x, z: c.z, r: Math.hypot(p.x - c.x, p.z - c.z) + 0.1, h: spec.h }; // 0,1 m : grain de la roche dessinée
+}
+
 // ---------------------------------------------------------------- Arche
 // Pieds de l'arche : deux de part et d'autre du passage (axe local X).
 export function archFeet(a = ARCH) {
@@ -83,9 +100,10 @@ export function wallHits(walls = WALLS, step = 0.75) {
 }
 
 // ---------------------------------------------------------------- Zones réservées : le décor semé (cactus, rochers) les évite
+// (128, -63) : ancienne place de l'aiguille, gardée dégagée pour que rien ne reforme un cul-de-sac au pied de la dune.
 const ZONES = [
   ...archFeet().map((f) => [f.x, f.z, 4]),
-  [ARCH.x, ARCH.z, 6], [MESA.x, MESA.z, MESA.r * 1.5], [SPIRE.x, SPIRE.z, 5], [POND.x, POND.z, POND.r + 2], [POND.x + 3, POND.z - 8, 6],
+  [ARCH.x, ARCH.z, 6], [MESA.x, MESA.z, MESA.r * 1.5], [SPIRE.x, SPIRE.z, 5], [128, -63, 5], [POND.x, POND.z, POND.r + 2], [POND.x + 3, POND.z - 8, 6],
   [WELL.x, WELL.z, 5], ...WALLS.map(([x0, z0, x1, z1]) => [(x0 + x1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, z1 - z0) / 2 + 2]),
   [CHEST.x, CHEST.z, 5], [BOAT.x, BOAT.z, 5], ...CAIRNS.map(([x, z]) => [x, z, 2]),
 ];
@@ -134,7 +152,7 @@ export function pondDepth(ground, x, z) {
 // Tous les obstacles des lieux (cercles { x, z, r, h }) ; palms : résultat de palmSpots, palmHeight : hauteur d'un palmier à l'échelle 1.
 export function siteHits(ground, palms, palmHeight, boat = true) {
   return [
-    ...archFeet(), ...columnHits(MESA, ground), ...columnHits(SPIRE, ground, 8), ...wallHits(),
+    ...archFeet(), ...columnHits(MESA, ground), roundHit(SPIRE, ground), ...wallHits(),
     { x: WELL.x, z: WELL.z, r: WELL.r, h: 2.4 },
     ...CAIRNS.map(([x, z]) => ({ x, z, r: 0.34, h: 0.9 })),
     ...palms.map((p) => ({ x: p.x, z: p.z, r: 0.34 * p.scale, h: palmHeight * 0.8 * p.scale })),
@@ -168,13 +186,14 @@ export function liftCamera(at, car, lift, out = {}) {
   return out;
 }
 // Nombre de crans nécessaires pour sortir la caméra de la roche. bases : Map graine -> altitude du pied.
+// inside(x, y, z, base) : autre volume à éviter (la cabane du lac).
 const _p = {};
-export function rockLift(at, car, bases) {
+export function rockLift(at, car, bases, inside = insideRock) {
   const base = (spec) => bases.get(spec.seed);
   let lift = 0;
   while (lift < 12) {
     liftCamera(at, car, lift, _p);
-    if (!insideRock(_p.x, _p.y, _p.z, base)) break;
+    if (!inside(_p.x, _p.y, _p.z, base)) break;
     lift++;
   }
   return lift;

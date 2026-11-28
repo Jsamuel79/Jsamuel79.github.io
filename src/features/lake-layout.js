@@ -31,8 +31,34 @@ export function cabinSpot(geo) {
   const corners = [-1, 1].flatMap((a) => [-1, 1].map((b) => world(a * CABIN.w * 0.5, b * CABIN.d * 0.5)));
   const hs = corners.map((q) => geo.height(q.x, q.z));
   const floor = Math.max(...hs, geo.height(p.x, p.z), geo.WATER_Y) + 0.12;
-  const circles = [-0.75, 0.75].map((lx) => ({ ...world(lx, 0), r: 1.3, h: floor + CABIN.roof - geo.height(p.x, p.z) }));
+  // [lx, lz, rayon] : le corps, la terrasse (banc, caisse, cannes), les deux tonneaux, le séchoir à filet
+  const circles = [
+    [-0.75, 0, 1.3], [0.75, 0, 1.3],
+    [-1.1, 1.75, 0.55], [0, 1.75, 0.55], [1.1, 1.75, 0.55],
+    [1.84, 0.7, 0.26], [1.8, 0.16, 0.22],
+    [2.45, -1.05, 0.15], [2.45, -0.52, 0.15], [2.45, 0, 0.15],
+  ].map(([lx, lz, r]) => ({ ...world(lx, lz), r, h: floor + CABIN.roof - geo.height(p.x, p.z) }));
   return { x: p.x, z: p.z, yaw, floor, low: Math.min(...hs), circles, world };
+}
+// Emprise du toit (demi-largeur, demi-profondeur) dans le repère de la cabane.
+const EAVE = { x: CABIN.w / 2 + 0.2, z: CABIN.d / 2 + 0.28 };
+function inCabinBox(spot, x, y, z, margin, top) {
+  const dx = x - spot.x, dz = z - spot.z, c = Math.cos(spot.yaw), s = Math.sin(spot.yaw);
+  const lx = c * dx - s * dz, lz = s * dx + c * dz;
+  return Math.abs(lx) <= EAVE.x + margin && Math.abs(lz) <= EAVE.z + margin && y <= spot.floor + top(Math.abs(lz));
+}
+// La caméra est-elle dans la boîte orientée de la cabane (toit et tuyau compris, avec une marge) ?
+export const insideCabin = (spot, x, y, z) => inCabinBox(spot, x, y, z, 0.45, () => CABIN.roof + 0.55);
+// Position de caméra à éviter : dans la boîte, ou d'où le toit à deux pentes cache la voiture.
+// reach : on vise à cette distance de la voiture, côté caméra (2 : l'arrière doit se voir aussi, pas seulement le centre).
+export function cabinBlocks(spot, x, y, z, car, reach = 0) {
+  if (insideCabin(spot, x, y, z)) return true;
+  const slope = (CABIN.roof - CABIN.wall) / (CABIN.d / 2), roof = (lz) => CABIN.roof - lz * slope;
+  const d = Math.hypot(x - car.x, z - car.z) || 1, tx = car.x + ((x - car.x) / d) * reach, tz = car.z + ((z - car.z) / d) * reach;
+  for (let k = 0.05; k <= 1; k += 0.05) {
+    if (inCabinBox(spot, x + (tx - x) * k, y + (car.y + 1.2 - y) * k, z + (tz - z) * k, 0, roof)) return true;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------- Nénuphars
