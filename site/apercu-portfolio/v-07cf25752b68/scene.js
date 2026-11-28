@@ -13,15 +13,18 @@ import { createLander } from "./lander.js";
 import { createOak } from "./oak.js";
 import { createTerminal } from "./terminal.js";
 import { createRack } from "./rack.js";
+import { createDiag } from "./diag.js";
 
 const canvas = document.getElementById("scene");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance", preserveDrawingBuffer: params.has("capture") });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.enabled = !light; renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.debug.checkShaderErrors = params.has("perf"); // la vérification bloque le fil principal à chaque nouveau programme
-const governor = light ? createGovernor(Math.min(devicePixelRatio, 1.5)) : null;
+// Téléphone : moins de pixels dès le départ, et encore un cran de moins si les images traînent.
+const governor = light ? createGovernor(Math.min(devicePixelRatio, 1.25), { levels: [1.25, 1, 0.85, 0.7] }) : null;
+const diag = params.has("diag") ? createDiag(renderer) : null;
 const loading = window.__load || { done() {} }; // barre de chargement (script dans la page)
 
 const scene = new THREE.Scene();
@@ -61,7 +64,7 @@ scene.add(new THREE.HemisphereLight(0x1c2c40, 0x05070a, 0.35));
         gl_FragColor=vec4(col,1.);
       }`,
   })));
-  const rt = new THREE.WebGLCubeRenderTarget(light ? 512 : 1024, { type: THREE.HalfFloatType });
+  const rt = new THREE.WebGLCubeRenderTarget(light ? 256 : 1024, { type: THREE.HalfFloatType });
   new THREE.CubeCamera(0.1, 100, rt).update(renderer, skyScene);
   scene.background = rt.texture;
 }
@@ -89,16 +92,17 @@ function starLayer(n, r0, r1, s0, s1, seed, dim = 1) {
   g.setAttribute("phase", new THREE.BufferAttribute(phase, 1)); g.setAttribute("color", new THREE.BufferAttribute(col, 3));
   const p = new THREE.Points(g, starMat); p.frustumCulled = false; scene.add(p); return p;
 }
-starLayer(2600, 400, 700, 1.2, 3.4, 11);
-starLayer(700, 40, 110, 1.4, 3.6, 23);
-starLayer(260, 9, 26, 1.0, 2.2, 37, 0.45); // poussière proche : bouge le plus au passage de la caméra
+starLayer(light ? 1300 : 2600, 400, 700, 1.2, 3.4, 11);
+starLayer(light ? 350 : 700, 40, 110, 1.4, 3.6, 23);
+if (!light) starLayer(260, 9, 26, 1.0, 2.2, 37, 0.45); // poussière proche : bouge le plus au passage de la caméra
 
 // ---------- Terre ----------
 const tl = new THREE.TextureLoader();
-const tex = (f, srgb = true) => { const done = () => loading.done(f); const t = tl.load("./v-dc6f65e8422a/assets/textures/" + f, done, undefined, done); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; };
+const assets = []; // textures et roche : le préchauffage du téléphone les attend
+const tex = (f, srgb = true) => { let ok; assets.push(new Promise((r) => (ok = r))); const done = () => { loading.done(f); ok(); }; const t = tl.load("./v-07cf25752b68/assets/textures/" + f, done, undefined, done); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; };
 const sys = new THREE.Group(); scene.add(sys); // tout ce qui tourne quand on fait glisser la planète
 const earthU = { dayMap: { value: tex("earth-day.webp") }, nightMap: { value: tex("earth-night.webp") }, cloudMap: { value: tex("earth-clouds.webp", false) }, sun: sunU, cloudShift: { value: 0 }, hover: { value: 0 } };
-const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), new THREE.ShaderMaterial({
+const earth = new THREE.Mesh(new THREE.SphereGeometry(1, light ? 72 : 128, light ? 54 : 96), new THREE.ShaderMaterial({
   uniforms: earthU,
   vertexShader: `varying vec2 vUv; varying vec3 vN; varying vec3 vP;
     void main(){ vUv=uv; vec4 w=modelMatrix*vec4(position,1.); vP=w.xyz; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*w; }`,
@@ -124,7 +128,7 @@ const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), new THREE.Sha
 }));
 earth.rotation.y = 3.4;
 const earthTilt = new THREE.Group(); earthTilt.rotation.z = THREE.MathUtils.degToRad(23.4); earthTilt.add(earth); sys.add(earthTilt);
-const atmo = new THREE.Mesh(new THREE.SphereGeometry(1.04, 96, 64), new THREE.ShaderMaterial({
+const atmo = new THREE.Mesh(new THREE.SphereGeometry(1.04, light ? 64 : 96, light ? 40 : 64), new THREE.ShaderMaterial({
   uniforms: { sun: sunU, hover: earthU.hover }, transparent: true, depthWrite: false, side: THREE.BackSide, blending: THREE.AdditiveBlending,
   vertexShader: `varying vec3 vN; varying vec3 vP; void main(){ vec4 w=modelMatrix*vec4(position,1.); vP=w.xyz; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*w; }`,
   fragmentShader: `uniform vec3 sun; uniform float hover; varying vec3 vN; varying vec3 vP;
@@ -161,17 +165,19 @@ ring(MOON_ORBIT, 0, MOON_INCL, 0xc9d3dc, 0.12, scene);
 // ---------- Roches : modèle scanné (Poly Haven, CC0), teinté ----------
 const rocks = { proto: null, belt: null, data: [] };
 const mobile = () => innerWidth <= 760;
-new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load("./v-dc6f65e8422a/assets/models/rock.glb", (gltf) => {
+let rockDone; assets.push(new Promise((r) => (rockDone = r)));
+new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load("./v-07cf25752b68/assets/models/rock.glb", (gltf) => {
   let mesh = null; gltf.scene.traverse((o) => { if (o.isMesh && !mesh) mesh = o; });
   const geo = mesh.geometry.clone(); geo.computeBoundingSphere(); const bs = geo.boundingSphere;
   geo.translate(-bs.center.x, -bs.center.y, -bs.center.z); geo.scale(1 / bs.radius, 1 / bs.radius, 1 / bs.radius);
   rocks.proto = { geo, mat: mesh.material };
+  const small = light ? simplify(geo, 0.14) : geo;
   for (const p of PROJECTS) {
     const mat = mesh.material.clone(); mat.color = new THREE.Color(HUE[p.hue]).lerp(new THREE.Color(0xffffff), 0.25); mat.emissive = new THREE.Color(HUE[p.hue]); mat.emissiveIntensity = 0.12;
-    p.body = new THREE.Mesh(geo, mat); p.body.scale.setScalar(p.size); p.g.add(p.body);
+    p.body = new THREE.Mesh(light ? small : geo, mat); p.body.scale.setScalar(p.size); p.g.add(p.body);
   }
   // ceinture : la plupart grises, une partie aux couleurs du site
-  const N = mobile() ? 70 : 140; const bm = mesh.material.clone(); bm.envMapIntensity = 0.3;
+  const N = mobile() ? 36 : 140; const bm = mesh.material.clone(); bm.envMapIntensity = 0.3;
   // roches de quelques pixels : allégées sur téléphone ; sphère englobante pour ne rien dessiner quand la ceinture est hors champ
   rocks.belt = new THREE.InstancedMesh(light ? simplify(geo, 0.36) : geo, bm, N); rocks.belt.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 5.5);
   let s = 2026; const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
@@ -182,8 +188,8 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load("./v-dc6f65e8422a/assets
     rocks.belt.setColorAt(i, new THREE.Color(palette[(r() * palette.length) | 0]).lerp(new THREE.Color(0xffffff), 0.2));
   }
   sys.add(rocks.belt);
-  loading.done("rock.glb");
-}, (e) => e.total && loading.done("rock.glb", Math.min(0.99, e.loaded / e.total)), () => loading.done("rock.glb"));
+  loading.done("rock.glb"); rockDone();
+}, (e) => e.total && loading.done("rock.glb", Math.min(0.99, e.loaded / e.total)), () => { loading.done("rock.glb"); rockDone(); });
 
 // ---------- Satellite relais ----------
 const relay = new THREE.Group();
@@ -209,16 +215,16 @@ moonMat.onBeforeCompile = (sh) => {
         if(d<1.5) h+=(d<1.?(d*d-1.)*0.9:0.)+0.3*exp(-pow((d-1.)*4.5,2.)); }
       return h; }
     // seulement les petits cratères : les grands sont ceux de la texture
-    float moonH(vec3 p){ return crat(p*15.)*0.06+crat(p*37.)*0.035+crat(p*92.)*0.016+crat(p*230.)*0.007+vn(p*400.)*0.003; }
+    float moonH(vec3 p){ return ${light ? "crat(p*37.)*0.035+vn(p*160.)*0.006" : "crat(p*15.)*0.06+crat(p*37.)*0.035+crat(p*92.)*0.016+crat(p*230.)*0.007+vn(p*400.)*0.003"}; }
     vec3 perturbArb(vec3 sp, vec3 sn, vec2 dh, float fd){ vec3 sx=normalize(dFdx(sp)), sy=normalize(dFdy(sp)); vec3 r1=cross(sy,sn), r2=cross(sn,sx);
       float det=dot(sx,r1)*fd; return normalize(abs(det)*sn-sign(det)*(dh.x*r1+dh.y*r2)); }`)
     .replace("vec4 diffuseColor = vec4( diffuse, opacity );", `vec3 mp=normalize(vObj); float mh=moonH(mp);
       vec3 tc=texture2D(moonMap,vMUv).rgb;
-      float det=(0.86+0.28*vn(mp*120.))*(0.9+0.2*vn(mp*700.))*(1.+mh*0.9);
+      float det=(0.86+0.28*vn(mp*120.))*${light ? "1." : "(0.9+0.2*vn(mp*700.))"}*(1.+mh*0.9);
       vec4 diffuseColor=vec4(tc*0.5*det,1.);`)
     .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal=perturbArb(-vViewPosition, normal, vec2(dFdx(mh),dFdy(mh))*0.14, faceDirection);");
 };
-const moon = new THREE.Mesh(new THREE.SphereGeometry(MOON_R, 160, 120), moonMat); moon.receiveShadow = true; scene.add(moon);
+const moon = new THREE.Mesh(new THREE.SphereGeometry(MOON_R, light ? 96 : 160, light ? 72 : 120), moonMat); moon.receiveShadow = true; scene.add(moon);
 const moonState = { phase: 4.37 }; // quartier : le site d'atterrissage reçoit le Soleil de côté
 // le site d'atterrissage, dans le repère de la sphère : mer de la Tranquillité (0,67° N, 23,47° E)
 const SITE_OBJ = (() => { const lat = THREE.MathUtils.degToRad(0.674), lon = THREE.MathUtils.degToRad(23.473), ph = Math.PI + lon;
@@ -243,6 +249,7 @@ for (const o of Object.values(OBJ)) {
   o.yaw = Math.atan2(o.d.x, o.d.z) + o.face; o.F = o.O.clone().add(new THREE.Vector3(0, 0.22, 0));
 }
 // Ces trois objets sont loin de la première vue : construits après elle, un par un (ou tout de suite si on y arrive).
+// Sur téléphone, tout est construit et dessiné une fois avant la fin de la barre (voir prepare).
 const SKILLS = [[OBJ.oak, createOak], [OBJ.term, createTerminal], [OBJ.rack, createRack]];
 function build(n) {
   const [o, create] = SKILLS[n];
@@ -276,7 +283,7 @@ const KEYS = [
 ];
 const sections = [...document.querySelectorAll("[data-k]")];
 let anchors = [];
-function measure() { const vh = innerHeight; anchors = sections.map((s, i) => (i === 0 ? 0 : s.offsetTop - vh * 0.12)); }
+function measure() { const vh = H || innerHeight; anchors = sections.map((s, i) => (i === 0 ? 0 : s.offsetTop - vh * 0.12)); }
 function progress() {
   const y = scrollY; let i = 0; while (i < anchors.length - 1 && y >= anchors[i + 1]) i++;
   if (i >= anchors.length - 1) return anchors.length - 1;
@@ -332,7 +339,10 @@ addEventListener("keydown", (e) => { // au clavier : flèches gauche/droite quan
 // ---------- Cadrage ----------
 let W = 0, H = 0;
 function layout() {
-  if (W === innerWidth && H === innerHeight) return; W = innerWidth; H = innerHeight;
+  // Téléphone : le canvas fait 100lvh, fixe. Suivre innerHeight recréait le tampon de dessin à chaque image
+  // pendant que la barre d'adresse se repliait au défilement.
+  const w = light ? canvas.clientWidth : innerWidth, h = light ? canvas.clientHeight : innerHeight;
+  if (W === w && H === h) return; W = w; H = h; diag?.resized();
   renderer.setPixelRatio(governor ? governor.ratio : Math.min(devicePixelRatio, 1.5)); renderer.setSize(W, H, false);
   starMat.uniforms.pr.value = renderer.getPixelRatio();
   camera.aspect = W / H;
@@ -359,16 +369,27 @@ let waved = false, landT = null, landerSeen = false, raf = 0;
 const warmQueue = [];
 function warm(k) {
   const K = KEYS[k](); camera.position.copy(K.pos); camera.up.copy(K.up || UP); camera.lookAt(K.tgt);
-  const o = k >= 3 ? SKILLS[k - 3][0] : null;
+  const o = k >= 3 && k <= 5 ? SKILLS[k - 3][0] : null;
   const was = o && [o.m.root.visible, o.m.root.scale.x];
   if (o) { o.m.root.visible = true; o.m.root.scale.setScalar(o.s); }
   const tuxWas = [tuxSpin.visible, tuxSpin.scale.x]; if (k === 1) { tuxSpin.visible = true; tuxSpin.scale.setScalar(1); }
-  const shadow = sunLight.castShadow; sunLight.castShadow = true;
+  const shadow = sunLight.castShadow; sunLight.castShadow = !light;
   sunLight.target.position.copy(K.tgt); sunLight.position.copy(K.tgt).addScaledVector(SUN, 5); sunLight.target.updateMatrixWorld();
   renderer.render(scene, camera);
   sunLight.castShadow = shadow;
   if (o) { o.m.root.visible = was[0]; o.m.root.scale.setScalar(was[1]); }
   tuxSpin.visible = tuxWas[0]; tuxSpin.scale.setScalar(tuxWas[1]);
+}
+// Téléphone : objets, textures, programmes et premier dessin de chaque étape, tout avant la fin de la barre.
+async function prepareLight() {
+  SKILLS.forEach((_, n) => build(n));
+  await Promise.race([Promise.all(assets), new Promise((ok) => setTimeout(ok, 10000))]);
+  loading.done("scene", 0.2);
+  // reflets secondaires des matériaux « physiques » : coûteux par pixel, presque invisibles à cette taille
+  scene.traverse((o) => { for (const m of [o.material].flat()) if (m?.isMeshPhysicalMaterial) m.clearcoat = m.sheen = m.iridescence = m.anisotropy = 0; });
+  await renderer.compileAsync(scene, camera);
+  loading.done("scene", 0.4);
+  warmQueue.push(1, 2, 3, 4, 5, 6, 0);
 }
 async function prepare() {
   const pause = () => new Promise((ok) => setTimeout(ok, 120));
@@ -388,9 +409,13 @@ function frame(now) {
   if (document.hidden) return;
   if (governor && governor.frame(raw * 1000)) { W = 0; }
   layout();
-  if (warmQueue.length && ++frames % 6 === 0) warm(warmQueue.shift());
+  // une étape par image sur téléphone (canvas encore masqué), une toutes les six ailleurs ; l'image réelle la recouvre
+  if (warmQueue.length && (light || ++frames % 6 === 0)) {
+    warm(warmQueue.shift());
+    if (light) { loading.done("scene", 1 - warmQueue.length * 0.08); if (!warmQueue.length) { loading.done("scene"); diag?.ready(); } }
+  }
   const still = reduce; const adt = still ? 0 : dt; simT += adt;
-  P = progress();
+  P = light ? snap(now) : progress();
   const sec = Math.round(P);
   if (sec !== lastSec) { idx.forEach((a, i) => a.toggleAttribute("aria-current", i === sec)); lastSec = sec; }
 
@@ -452,11 +477,13 @@ function frame(now) {
   const A = KEYS[i](), B = KEYS[i + 1]();
   bezier(A.pos, B.pos, t, camPos); camTgt.copy(A.tgt).lerp(B.tgt, t);
   camera.up.copy(A.up || UP).lerp(B.up || UP, t).normalize();
+  // téléphone : pas de voyage, la caméra est déjà à l'étape et finit seulement de s'approcher
+  if (light && !still) { const k = THREE.MathUtils.clamp((now - cutAt) / 320, 0, 1); camPos.addScaledVector(ka.subVectors(camPos, camTgt), 0.2 * (1 - k) ** 3); }
   camera.position.copy(camPos); camera.lookAt(camTgt);
 
   // ombres : seulement près de Tux ou de l'atterrisseur
   const focus = sec === 1 ? T : sec === 2 ? site.L : sec >= 3 && sec <= 5 ? [OBJ.oak, OBJ.term, OBJ.rack][sec - 3].F : null;
-  sunLight.castShadow = !!focus && Math.abs(P - sec) < 0.45;
+  sunLight.castShadow = !light && !!focus && Math.abs(P - sec) < 0.45;
   if (focus) { const sc = sunLight.shadow.camera, ext = [0, 0.55, 0.2, 0.42, 0.5, 0.55][sec]; sc.left = sc.bottom = -ext; sc.right = sc.top = ext; sc.near = 0.1; sc.far = 12; sc.updateProjectionMatrix();
     sunLight.target.position.copy(focus); sunLight.position.copy(focus).addScaledVector(SUN, 5); }
   else sunLight.position.copy(SUN).multiplyScalar(20);
@@ -495,9 +522,24 @@ function frame(now) {
 
   starMat.uniforms.time.value = simT;
   renderer.render(scene, camera);
-  if (!shown) { shown = true; loading.done("scene"); prepare(); }
+  diag?.frame(now, sec, W, H);
+  if (!shown) { shown = true; if (light) prepareLight(); else { loading.done("scene"); prepare(); diag?.ready(); } }
 }
 let shown = false;
+
+// Téléphone : une étape par section, atteinte dès que la section occupe le bas de l'écran.
+let cut = 0, cutAt = -1e9;
+function snap(now) {
+  const line = scrollY + H * 0.35; // le nouveau texte commence juste à entrer
+  let next = 0;
+  while (next < sections.length - 1 && line >= sections[next + 1].offsetTop) next++;
+  if (next < cut && line > sections[cut].offsetTop - 24) next = cut; // pas d'aller-retour sur la frontière
+  if (next !== cut) {
+    cut = next; cutAt = now;
+    if (!reduce) canvas.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 260, easing: "ease-out" }); // masque le changement de ciel
+  }
+  return cut;
+}
 // onglet caché : la boucle s'arrête vraiment, et reprend sans à-coup
 document.addEventListener("visibilitychange", () => {
   cancelAnimationFrame(raf);
