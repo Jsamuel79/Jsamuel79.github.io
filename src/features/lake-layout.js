@@ -2,7 +2,8 @@
 // Repère du ponton : s le long du ponton (vers le large), side en travers (+ = ouest, côté cabane ; - = est, côté barque).
 import { rng } from './lake-build.js';
 import { PIER, BOAT, pierNearest } from './lake-logic.js';
-import { pathDistance, jumpZone } from '../terrain.js';
+import { legacyDistance, jumpZone } from '../terrain.js';
+import { onRoad } from '../road.js';
 
 export function pierPoint(geo, s, side) {
   const { x, z, dx, dz } = geo.pier;
@@ -107,7 +108,7 @@ export function shoreLayout(geo, cabin = cabinSpot(geo)) {
   // gros rochers : jamais sur un chemin, un couloir de saut, l'accès au ponton ou la cabane, ni là où la barque navigue
   for (let i = 0, n = 0; i < 400 && n < 24; i++) {
     const a = r() * Math.PI * 2, size = 0.5 + r() * r() * 0.7, p = spot(a, -0.5 + r() * 2.4);
-    if (angleGap(a, PIER.angle) < 0.55 || nearCabin(p, 5) || pathDistance(p.x, p.z) < size + 3.5 || jumpZone(p.x, p.z, size + 1) || geo.depth(p.x, p.z) > BOAT.minDepth - 0.1) continue;
+    if (angleGap(a, PIER.angle) < 0.55 || nearCabin(p, 5) || legacyDistance(p.x, p.z) < size + 3.5 || jumpZone(p.x, p.z, size + 1) || geo.depth(p.x, p.z) > BOAT.minDepth - 0.1) continue;
     if (out.boulders.some((o) => Math.hypot(o.x - p.x, o.z - p.z) < 3.5)) continue;
     const sy = 0.6 + r() * 0.35;
     item(out.boulders, p, a, 0, { s: size, sy, r: size * 0.85, h: size * sy });
@@ -117,13 +118,13 @@ export function shoreLayout(geo, cabin = cabinSpot(geo)) {
   }
   for (let i = 0, n = 0; i < 600 && n < 90; i++) {
     const a = r() * Math.PI * 2, p = spot(a, -1.1 + r() * 2.6);
-    if (angleGap(a, PIER.angle) < 0.17 || nearCabin(p, 2.8) || pathDistance(p.x, p.z) < 2.2) continue;
+    if (angleGap(a, PIER.angle) < 0.17 || nearCabin(p, 2.8) || legacyDistance(p.x, p.z) < 2.2) continue;
     item(out.pebbles, p, a, layerOf(n), { s: 0.1 + r() * r() * 0.26, sy: 0.5 + r() * 0.35 });
     n++;
   }
   // massettes : les pieds dans l'eau peu profonde, par groupes ; deux touffes de part et d'autre du ponton
   const reedOk = (a, p) => angleGap(a, PIER.angle) > 0.34 && geo.depth(p.x, p.z) > -0.08 && geo.depth(p.x, p.z) < 0.55 && !nearCabin(p, 2.6)
-    && pathDistance(p.x, p.z) > 2.5 && pierNearest(geo.pier, p.x, p.z).d > PIER.half + 1.5 && !inBoatLane(geo, p.x, p.z);
+    && legacyDistance(p.x, p.z) > 2.5 && pierNearest(geo.pier, p.x, p.z).d > PIER.half + 1.5 && !inBoatLane(geo, p.x, p.z);
   const groups = [PIER.angle - 0.42, PIER.angle + 0.44];
   for (let i = 0; i < 26; i++) groups.push((i / 26) * Math.PI * 2 + (r() - 0.5) * 0.16);
   let c = 0;
@@ -140,7 +141,7 @@ export function shoreLayout(geo, cabin = cabinSpot(geo)) {
     item(out.rushes, p, a, layerOf(n), { s: 0.7 + r() * 0.7 }); n++;
   }
   // touffes d'herbe et fleurs sur la berge nue
-  const bankOk = (a, p) => geo.depth(p.x, p.z) < -0.04 && !nearCabin(p, 2.4) && pathDistance(p.x, p.z) > 2 && !(angleGap(a, PIER.angle) < 0.12);
+  const bankOk = (a, p) => geo.depth(p.x, p.z) < -0.04 && !nearCabin(p, 2.4) && legacyDistance(p.x, p.z) > 2 && !(angleGap(a, PIER.angle) < 0.12);
   for (let i = 0, n = 0; i < 1600 && n < 450; i++) {
     const a = r() * Math.PI * 2, p = spot(a, 0.2 + r() * r() * 6);
     if (!bankOk(a, p)) continue;
@@ -151,5 +152,8 @@ export function shoreLayout(geo, cabin = cabinSpot(geo)) {
     if (!bankOk(a, p)) continue;
     item(out.blooms, p, a, layerOf(n), { s: 0.8 + r() * 0.5, hue: Math.floor(r() * 3) }); n++;
   }
+  // la route, après les tirages : le reste de la rive ne bouge pas
+  const room = { boulders: (o) => o.r, pebbles: (o) => o.s, cattails: () => 0.4, rushes: () => 0.4, tufts: () => 0.3, blooms: () => 0.3 };
+  for (const key in out) out[key] = out[key].filter((o) => !onRoad(o.x, o.z, room[key](o)));
   return out;
 }

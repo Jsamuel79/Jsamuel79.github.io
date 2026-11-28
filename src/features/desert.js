@@ -8,6 +8,7 @@ import { KINDS, layoutDesert, rng } from './desert-layout.js';
 import { fellable } from './felling-logic.js';
 import { Tracks, Grains, makeWindSand } from './desert-fx.js';
 import { clearSites } from './desert-sites.js';
+import { nearRemovedRock } from '../road.js';
 import { paintDunes } from './desert-sand.js';
 import { makePlaces } from './desert-places.js';
 
@@ -53,7 +54,7 @@ let state = null;
 async function build(ctx, group) {
   const { terrain, colliders } = ctx;
   // on évite les obstacles déjà posés par le monde (rochers)
-  const blocked = (x, z, room) => { let hit = false; colliders.query(x, z, (c) => { if (Math.hypot(x - c.x, z - c.z) < c.r + room * 0.6) hit = true; }); return hit; };
+  const blocked = (x, z, room) => { let hit = false; colliders.query(x, z, (c) => { if (Math.hypot(x - c.x, z - c.z) < c.r + room * 0.6) hit = true; }); return hit || nearRemovedRock(x, z, room * 0.6); };
   const layout = clearSites(layoutDesert(terrain, blocked)); // les lieux à découvrir sont dégagés après le tirage : le reste ne bouge pas
   const gltfs = await Promise.all(KINDS.map((k) => ctx.loadGLTF(`models/${k.file}.glb`).catch((e) => { console.warn('desert model', k.file, e); return null; })));
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), qy = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();

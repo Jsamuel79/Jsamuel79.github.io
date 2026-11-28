@@ -8,6 +8,7 @@ import { ARCH, MESA, SPIRE, POND, CHEST, BOAT, CAIRNS, GLYPH_ANGLE, mesaRadius, 
 import { STRATA_GLSL, archGeometry, mesaGeometry, wallsGeometry, wellGeometry, cairnsGeometry, palmGeometry, tuftGeometry, weedGeometry, chestGeometry, CHEST_SIZE, PALM_HEIGHT } from './desert-geo.js';
 import { fellable } from './felling-logic.js';
 import { makeWeed, stepWeed, windSpeed, bounceCircle, carHit, respawn, outside } from './desert-tumble.js';
+import { nearRemovedRock } from '../road.js';
 
 const WEEDS = [14, 9, 5];   // boules par niveau de qualité
 const TUFTS = [1, 0.6, 0.35];
@@ -268,7 +269,7 @@ export async function makePlaces(ctx, ground) {
 
   // ---------- oasis
   const water = waterMesh(ground); oasis.add(water);
-  const free = (x, z, r) => !blockedAt(colliders, x, z, r);
+  const free = (x, z, r) => !blockedAt(colliders, x, z, r) && !nearRemovedRock(x, z, r);
   const palms = palmSpots(ground, free), m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
   const place = (it) => m.compose(p.set(it.x, it.y, it.z), q.setFromAxisAngle(up, it.yaw), s.setScalar(it.scale));
   const swaps = []; // maillages à deux géométries : [haute qualité, allégée]

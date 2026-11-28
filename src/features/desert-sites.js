@@ -1,6 +1,7 @@
 // Lieux du désert : positions, formes de collision et tirages. Fonctions pures (ni three ni DOM), testées avec node --test.
 // Convention : cap « yaw » comme la voiture (avant = sin yaw, cos yaw) ; angle polaire a autour d'un centre : x = cos a, z = sin a.
 import { vnoise } from '../terrain.js';
+import { onRoad } from '../road.js';
 import { rng } from './desert-layout.js';
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -24,7 +25,7 @@ export const WALLS = [
 export const GLYPH_ANGLE = 0.12;   // face de la mesa peinte, tournée vers l'est : il faut en faire le tour
 export const CHEST = { x: 127.1, z: -74.9, yaw: Math.PI / 2 + 0.25 }; // au pied de la peinture
 export const BOAT = { x: 131, z: -43.5, yaw: 0.7 };
-export const CAIRNS = [[72, -42], [88.5, -56], [95, -45], [103.5, -39], [97, -62], [105, -69]];
+export const CAIRNS = [[67.3, -43], [88.5, -56], [102, -45], [104, -34], [97, -62], [105, -69]]; // au bord de la route, jamais dessus
 
 // ---------------------------------------------------------------- Roches en colonne (mesa, aiguille)
 // Rayon à l'angle a et à la hauteur t (0 = pied, 1 = sommet) : éboulis, falaise à ressauts, chapeau en surplomb.
@@ -108,10 +109,12 @@ const ZONES = [
   [CHEST.x, CHEST.z, 5], [BOAT.x, BOAT.z, 5], ...CAIRNS.map(([x, z]) => [x, z, 2]),
 ];
 export function inSite(x, z, room = 0) { return ZONES.some(([cx, cz, r]) => (x - cx) ** 2 + (z - cz) ** 2 < (r + room) ** 2); }
-// Retire du décor semé (layoutDesert) ce qui tombe sur un lieu. Après coup, pour ne pas déplacer les autres : un nouveau tirage
+// Encombrement d'un élément semé : ses cercles de collision, ou sa taille visible s'il se traverse.
+export const footprint = (it) => it.hits.reduce((m, h) => Math.max(m, Math.hypot(h.x - it.x, h.z - it.z) + h.r), 0.8 * it.scale);
+// Retire du décor semé (layoutDesert) ce qui tombe sur un lieu ou sur la route. Après coup, pour ne pas déplacer les autres : un nouveau tirage
 // avait amené de gros blocs devant la caméra à l'entrée du désert (plus de 1 ms de GPU).
 export function clearSites(layout) {
-  return Object.fromEntries(Object.entries(layout).map(([name, items]) => [name, items.filter((it) => !inSite(it.x, it.z, 0.8 * it.scale))]));
+  return Object.fromEntries(Object.entries(layout).map(([name, items]) => [name, items.filter((it) => !inSite(it.x, it.z, 0.8 * it.scale) && !onRoad(it.x, it.z, footprint(it)))]));
 }
 
 // ---------------------------------------------------------------- Oasis : palmiers et herbes posés selon la hauteur du sol
@@ -125,7 +128,7 @@ export function palmSpots(ground, free = () => true, count = 8, seed = 19) {
     if (above < 0.12 || above > 1.5 || !free(x, z, 1) || out.some((p) => Math.hypot(p.x - x, p.z - z) < 4.4)) continue;
     out.push({ x, y: ground(x, z) - 0.15, z, yaw: r() * Math.PI * 2, scale: 0.8 + r() * 0.38, variant: out.length % 2 });
   }
-  return out;
+  return out.filter((p) => !onRoad(p.x, p.z, 0.5)); // après le tirage : les autres palmiers ne bougent pas
 }
 // Herbes : serrées au bord de l'eau, quelques touffes plus loin sur le sable humide.
 export function tuftSpots(ground, free = () => true, count = 150, seed = 23) {
@@ -140,7 +143,7 @@ export function tuftSpots(ground, free = () => true, count = 150, seed = 23) {
     if (out.some((p) => (p.x - x) ** 2 + (p.z - z) ** 2 < 0.16)) continue;
     out.push({ x, y: ground(x, z) - 0.04, z, yaw: r() * Math.PI * 2, scale: (0.55 + r() * 0.75) * (above < 0.3 ? 1 : 0.7) });
   }
-  return out;
+  return out.filter((p) => !onRoad(p.x, p.z, 0.4));
 }
 // Profondeur d'eau (m) vue par la nappe : le bord du disque la ramène à zéro, la forme reste celle de la cuvette.
 export function pondDepth(ground, x, z) {

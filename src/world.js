@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { HALF, R_OPEN, R_WALL, height, heightV6, fbm, vnoise, gradient, biome, trail, pathDistance, cleared, jumpZone, setTerrainGrid } from './terrain.js';
+import { ROAD, onRoad, roadDistance, removedRocks } from './road.js';
+import { makeRoadTexture, ROAD_UNIFORMS_GLSL, ROAD_GLSL, ROAD_APPLY_GLSL } from './features/road-texture.js';
 import { colliders } from './collide.js';
 import { makeSandTexture } from './features/desert-sand.js';
 import { fellable } from './features/felling-logic.js';
@@ -23,7 +25,8 @@ export function makeHeightTexture() {
     const r = Math.hypot(x, z);
     const dens = (1 - smooth(0.42, 0.7, slope)) * (1 - smooth(R_OPEN + 60, R_OPEN + 90, r)) * (0.55 + 0.45 * smooth(0.35, 0.6, fbm(x * 0.05 + 40, z * 0.05 + 7, 3)));
     biome(x, z, bio);
-    const k = (j * HT_N + i) * 2; data[k] = h; data[k + 1] = dens * (1 - dirtPatch(x, z) * 0.9) * (1 - smooth(0.04, 0.4, bio.desert)) * (1 - smooth(0.3, 0.6, bio.lake));
+    const paved = smooth(ROAD.edge + 0.5, ROAD.edge + 1.6, roadDistance(x, z)); // aucun brin sur la chaussée ni l'accotement
+    const k = (j * HT_N + i) * 2; data[k] = h; data[k + 1] = dens * paved * (1 - dirtPatch(x, z) * 0.9) * (1 - smooth(0.04, 0.4, bio.desert)) * (1 - smooth(0.3, 0.6, bio.lake));
   }
   const t = new THREE.DataTexture(data, HT_N, HT_N, THREE.RGFormat, THREE.FloatType);
   t.minFilter = t.magFilter = THREE.NearestFilter; t.generateMipmaps = false; t.needsUpdate = true;
@@ -95,22 +98,27 @@ function groundMaterial(tex) {
   // et refroidies à l'opposé : les dunes se lisent comme sous une lumière rasante. Les ombres portées restent (on module la teinte).
   mat.userData.sand = { value: new THREE.Vector4(1, 0, 0, 0) };
   const sandTex = makeSandTexture(tex.dirt.anisotropy); // rides et grain du désert (calculés, aucun fichier)
+  const road = makeRoadTexture(); // distance à l'axe de la route, cuite une fois
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.tSand = { value: sandTex }; sh.uniforms.tGrass = { value: tex.grass }; sh.uniforms.tDirt = { value: tex.dirt }; sh.uniforms.tRock = { value: tex.rock }; sh.uniforms.uSand = mat.userData.sand;
+    sh.uniforms.tRoad = { value: road.texture }; sh.uniforms.uRoadBox = { value: road.box };
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aMix; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMix = aMix; vWp = position; vNw = normal;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock, tSand; uniform vec4 uSand; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock, tSand; uniform vec4 uSand; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;\n' + ROAD_UNIFORMS_GLSL)
+      .replace('#include <color_fragment>', '#include <color_fragment>\n' + ROAD_APPLY_GLSL) // après la teinte par sommet : la route n'en prend rien
       .replace('#include <map_fragment>', /* glsl */ `
+        // une seule paire de dérivées (celle de la position), dont toutes les autres se déduisent
+        vec3 dWx = dFdx(vWp), dWy = dFdy(vWp);
+        ` + ROAD_GLSL + /* glsl */ `
+        if (roadA < 0.995) { // sous la route, le sol n'est pas lu
         float farK = smoothstep(14.0, 80.0, length(vViewPosition));
-        vec3 cgF = texture2D(tGrass, vWp.xz * 0.023 + 0.3).rgb;
-        vec3 cg = mix(texture2D(tGrass, vWp.xz * 0.16).rgb, cgF, 0.3 + 0.55 * farK) * vec3(0.78, 1.04, 0.66);
+        vec3 cgF = textureGrad(tGrass, vWp.xz * 0.023 + 0.3, dWx.xz * 0.023, dWy.xz * 0.023).rgb;
+        vec3 cg = mix(textureGrad(tGrass, vWp.xz * 0.16, dWx.xz * 0.16, dWy.xz * 0.16).rgb, cgF, 0.3 + 0.55 * farK) * vec3(0.78, 1.04, 0.66);
         // versants : sous-bois sombre, tacheté à grande échelle
         cg = mix(cg, cg * vec3(0.5, 0.58, 0.46) * (0.55 + 1.1 * cgF.g), vMix.w);
         // terre, sable et roche ne sont lus que là où ils apparaissent (la prairie plate ne paie que l'herbe) ;
         // les dérivées sont prises hors des branches pour garder des mipmaps corrects
         vec2 uvN = vWp.xz * 0.21, uvF = vWp.xz * 0.031 + 0.6, uvR = vWp.xz * 0.09, uvX = vWp.zy * 0.09, uvZ = vWp.xy * 0.09;
-        // une seule paire de dérivées (celle de la position), dont toutes les autres se déduisent
-        vec3 dWx = dFdx(vWp), dWy = dFdy(vWp);
         vec2 dNx = dWx.xz * 0.21, dNy = dWy.xz * 0.21, dFx = dWx.xz * 0.031, dFy = dWy.xz * 0.031, dRx = dWx.xz * 0.09, dRy = dWy.xz * 0.09;
         vec2 dXx = dWx.zy * 0.09, dXy = dWy.zy * 0.09, dZx = dWx.xy * 0.09, dZy = dWy.xy * 0.09;
         vec3 gcol = cg;
@@ -144,7 +152,8 @@ function groundMaterial(tex) {
           float wr = smoothstep(0.3, 0.7, vMix.z + (dot(cr, vec3(0.5)) - 0.35) * 0.5 * vMix.w);
           gcol = mix(gcol, mix(cr * 0.9, mix(cr, vec3(dot(cr, vec3(0.6))), 0.7) * vec3(1.0, 0.99, 0.96), vMix.w), wr); // versants : roche grise
         }
-        diffuseColor.rgb *= gcol * 0.95;`);
+        diffuseColor.rgb *= gcol * 0.95;
+        }`);
   };
   return mat;
 }
@@ -532,6 +541,7 @@ export function makeRocks(count, loadGLTF) {
     const sc = 0.5 + Math.pow(r(), 2.5) * 2.6;
     const pl = { i, x, z, sc, ry: r() * 6.28, tx: (r() - 0.5) * 0.3, tz: (r() - 0.5) * 0.3, sy: 0.8 + r() * 0.45 };
     if (jumpZone(x, z, sc * 0.95)) continue; // après le tirage : les autres rochers ne bougent pas
+    if (onRoad(x, z, sc * 1.15)) { removedRocks.push({ x, z, r: sc * 0.95 }); continue; } // 1,15 : le modèle dépasse son cercle de collision
     place.push(pl);
     colliders.add(x, z, sc * 0.95, 'rock', i, sc * (0.5 + 0.9 * pl.sy)); // hauteur : sommet du plus haut des six modèles
   }

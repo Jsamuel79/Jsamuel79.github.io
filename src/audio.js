@@ -59,6 +59,9 @@ export function engineMix(rpm, load) {
   };
 }
 
+// Roulement selon le sol : sur l'asphalte, un chuintement plus clair et presque plus de cailloux.
+export function rollMix(road) { return road ? { gain: 0.8, tone: 2.1, pebbles: 0.22 } : { gain: 1, tone: 1, pebbles: 1 }; }
+
 // ---------------------------------------------------------------- Matière sonore (calculée une fois)
 function random(seed) {
   let a = seed >>> 0;
@@ -422,10 +425,11 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
     to(engine.gain, mix.gain * (shifting ? 0.65 : 1), 0.035);
 
     const move = Math.min(1, speed / 28), contact = grounded ? 0.04 : 0.025;
-    to(roll.gain, grounded * 0.28 * move ** 0.8, contact);
-    to(rollTone.frequency, 260 + 22 * speed, 0.1);
+    const tar = rollMix(!!state.road); // asphalte : un chuintement plus clair et presque plus de cailloux
+    to(roll.gain, grounded * 0.28 * tar.gain * move ** 0.8, contact);
+    to(rollTone.frequency, (260 + 22 * speed) * tar.tone, 0.1);
     to(rollSource.playbackRate, 0.8 + 0.5 * move, 0.1);
-    to(pebbles.gain, grounded * (0.11 * move + 0.16 * slip * Math.min(1, speed / 8)), contact);
+    to(pebbles.gain, grounded * (0.11 * move + 0.16 * slip * Math.min(1, speed / 8)) * tar.pebbles, contact);
     to(pebbleSource.playbackRate, 0.45 + Math.min(1.3, speed / 22), 0.08);
 
     const air = Math.min(1, speed / 45);

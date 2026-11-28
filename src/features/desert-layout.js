@@ -33,7 +33,7 @@ export function layoutDesert(terrain, blocked = () => false, seed = 4711) {
       const a = r() * Math.PI * 2, d = Math.sqrt(r()) * (DESERT.r - 6);
       const x = DESERT.x + Math.cos(a) * d, z = DESERT.z + Math.sin(a) * d;
       if (terrain.biome(x, z, bio).desert < 0.55 || bio.lake > 0.05) continue;
-      terrain.gradient(x, z, g);
+      (terrain.baseGradient ?? terrain.gradient)(x, z, g); // sans l'assise de la route : mêmes tirages qu'avant elle
       if (Math.hypot(g.x, g.z) > k.slope) continue;
       const scale = k.scale[0] + r() * (k.scale[1] - k.scale[0]), room = (k.room * (1 + scale)) / 4;
       if (taken.some((t) => (t.x - x) ** 2 + (t.z - z) ** 2 < (t.room + room) ** 2) || blocked(x, z, room)) continue;
@@ -46,6 +46,7 @@ export function layoutDesert(terrain, blocked = () => false, seed = 4711) {
         } else hits.push({ x, z, r: k.hit * scale, h: k.top * scale });
       }
       taken.push({ x, z, room });
+      terrain.gradient(x, z, g); // l'inclinaison suit le sol réel
       list.push({ x, y: terrain.height(x, z) - k.sink * scale, z, yaw, scale, nx: -g.x, nz: -g.z, tilt: k.tilt, hits });
     }
   }

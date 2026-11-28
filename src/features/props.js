@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { makeBody, stepBody, carContact, bodyContact } from './props-physics.js';
 import { makeCodeProp } from './props-looks.js';
 import { CONE, BALE } from './props-shapes.js';
+import { START_S, roadPoint } from '../road.js';
 
 const row = (n, step, y, r) => Array.from({ length: n }, (_, i) => [(i - (n - 1) / 2) * step, y, 0, r]);
 export const TYPES = {
@@ -16,15 +17,18 @@ export const TYPES = {
   bale: { file: null, mass: 20, size: BALE.size, com: 0.275, shape: 'box', rate: 0.7, spheres: row(3, 0.28, 0, 0.27) },
 };
 
-// [sorte, avancée, décalage vers la droite, cap relatif] par rapport au départ (voiture en 0,0, cap 2,2 rad)
+// [sorte, distance le long de la route depuis le départ (vers le désert), décalage vers la droite, cap relatif à la route].
+// Tout est au bord : les cônes jalonnent la chaussée, le reste est sur l'herbe à côté (rien à moins de ROAD.clear de l'axe).
 export const COURSE = [
-  ['cone', 12, 0.4], ['cone', 17, -1.6], ['cone', 22, 1.6], ['cone', 27, -1.6], ['cone', 32, 1.6], ['cone', 37, -1.2], ['cone', 37, 0], ['cone', 37, 1.2],
-  ['barrelMetal', 46, -2.4], ['barrelMetal', 46.2, -1.4], ['barrelWood', 47.2, -2], ['barrelWood', 46, 2.2],
-  ['crateLong', 47, 0.2, 1.57], ['crateLow', 46, 1.1, 0.3], ['crateLow', 48.4, 1.4, 1.2], ['crateLong', 48.6, -0.8, 0.4],
+  ['cone', 12, 4.2], ['cone', 17, -4.2], ['cone', 22, 4.2], ['cone', 27, -4.2], ['cone', 32, 4.2], ['cone', 37, -4.2], ['cone', 42, 4.2], ['cone', 42, -4.2],
+  ['barrelMetal', 46, -5.6], ['barrelMetal', 46.2, -6.6], ['barrelWood', 47.4, -6], ['barrelWood', 46, 4.9],
+  ['crateLong', 49.6, -5.4, 1.57], ['crateLow', 46, 6.3, 0.3], ['crateLow', 48.4, 6.5, 1.2], ['crateLong', 50, 5.3, 0.4],
   ['bale', 20, 9], ['bale', 21.6, 9.1, 0.1], ['bale', 23.2, 8.9, -0.1], ['bale', 24.8, 9.2], ['bale', 22.4, 11, 1.2], ['bale', 26.6, 10, 0.8],
   ['barrier', 22, -9, 1.35], ['barrier', 24.4, -9.4, 1.5], ['barrier', 26.8, -9.6, 1.65],
   ['cone', 20, -7.4], ['cone', 29, -7.8], ['barrelMetal', 15, -11], ['crateLong', 33, 8.5, 0.9],
 ];
+// Place et cap d'un objet de la liste.
+export const courseSpot = (ahead, side, turn = 0) => { const p = roadPoint(START_S + ahead, side); return { x: p.x, z: p.z, yaw: p.yaw + turn }; };
 
 async function loadModel(ctx, type) {
   const def = TYPES[type];
@@ -75,11 +79,11 @@ export default {
       sets[type] = { mesh, used: 0, changed: false };
     }));
 
-    const fx = Math.sin(2.2), fz = Math.cos(2.2), items = [], tint = new THREE.Color();
+    const items = [], tint = new THREE.Color();
     for (const [type, ahead, side, turn = 0] of COURSE) {
       const set = sets[type];
       if (!set) continue;
-      let x = fx * ahead - fz * side, z = fz * ahead + fx * side;
+      let { x, z, yaw } = courseSpot(ahead, side, turn);
       // décalé si un arbre ou un rocher occupe la place
       for (let t = 0; t < 8; t++) {
         let hit = null;
@@ -89,8 +93,8 @@ export default {
         x += ((x - hit.x) / d || 1) * 1.1; z += ((z - hit.z) / d) * 1.1;
       }
       const body = makeBody(TYPES[type]);
-      settle(body, x, z, 2.2 + turn, terrain);
-      const item = { type, body, set, index: set.used++, home: { x, z, yaw: 2.2 + turn }, sound: 0, thud: 0 };
+      settle(body, x, z, yaw, terrain);
+      const item = { type, body, set, index: set.used++, home: { x, z, yaw }, sound: 0, thud: 0 };
       items.push(item);
       write(item);
       // chaque cône et chaque botte a sa propre usure : teinte légèrement différente

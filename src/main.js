@@ -218,7 +218,7 @@ const gpu = { ext: null, q: [], samples: [] };
 function dustRate(dt) {
   const sp = Math.abs(car.speed), s = (sp > 3 ? sp * 0.55 : 0) + car.slip * 2.4 + (inp.hand && sp > 5 ? 14 : 0);
   if (!car.grounded || s <= 0) return;
-  dust.carry += Math.min(s, 70) * dt * (tier.dust / 1400) * (reduced ? 0.4 : 1);
+  dust.carry += Math.min(s, 70) * dt * (tier.dust / 1400) * (reduced ? 0.4 : 1) * (car.surf.type === 'road' ? 0.3 : 1); // l'asphalte soulève peu
   const fx = car.fx, fz = car.fz;
   while (dust.carry >= 1) {
     dust.carry -= 1;
@@ -261,7 +261,7 @@ function frame(now) {
   wasGrounded = car.grounded;
   const impact = car.hit > 1 ? Math.min(1, car.hit / 14) : 0;
   if (impact > 0) ctx.emit('impact', { strength: impact, x: car.x, z: car.z });
-  audio.update({ throttle: inp.throttle, speed: car.speed, rpm: car.rpm, gear: car.gear, slip: Math.min(1, car.slip / 6), grounded: car.grounded, impact: Math.max(impact, landed * 0.6), night: sky.nightness }, dt);
+  audio.update({ throttle: inp.throttle, speed: car.speed, rpm: car.rpm, gear: car.gear, slip: Math.min(1, car.slip / 6), grounded: car.grounded, road: car.surf.type === 'road', impact: Math.max(impact, landed * 0.6), night: sky.nightness }, dt);
   if (car.hit > 2.5) { for (let i = 0; i < 10; i++) dust.spawn(simTime, car.x + car.fx * 2 + (Math.random() - 0.5) * 1.5, car.y + 0.5, car.z + car.fz * 2 + (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 4, 0.6 + Math.random(), (Math.random() - 0.5) * 4, 0.9 + Math.random() * 0.8, 0.7); }
   car.hit = 0;
   dustRate(dt); dust.flush();

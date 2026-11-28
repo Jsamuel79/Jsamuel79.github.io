@@ -1,5 +1,8 @@
 // Relief : une seule fonction analytique height(x, z), utilisée par la physique de la voiture, le maillage,
 // le placement des arbres et la texture de hauteur lue par l'herbe et les lucioles (une seule source de vérité).
+import { ROAD, ROUTE, START_S, PATHS, roadNearest, roadDistance, onAsphalt } from './road.js';
+
+export { PATHS };
 export const HALF = 230; // le terrain couvre [-230, 230] m
 export const R_OPEN = 165; // zone libre ; au-delà le relief remonte en anneau de collines (frontière naturelle)
 export const R_WALL = 232;
@@ -80,11 +83,54 @@ function relief(x, z, legacy) {
   if (r > R_OPEN) { if (legacy) { const w = smooth(R_OPEN, R_WALL, r); h += w * w * (26 + 30 * fbm(x * 0.017 + 50, z * 0.017 + 20, 3)); } else h += rim(x, z, r); }
   return h;
 }
-export function height(x, z) { return relief(x, z, false) + jumpHeight(x, z); }
+export function height(x, z) { return roadBed(x, z, relief(x, z, false)) + jumpHeight(x, z); }
 
-// ---------------------------------------------------------------- Chemins de terre et bosses de saut
-// Chemins du départ au pied du ponton et vers le désert : points de passage, lissés une fois (Catmull-Rom).
-export const PATHS = {
+// ---------------------------------------------------------------- Assise de la route
+// Côté désert, la route traverse des dunes et le pied de la colline : le relief y prend le profil en long de l'axe, adouci
+// (plat en travers sur la largeur de la chaussée, raccordé sur BED.blend m). C'est dans height() : sol dessiné, physique et
+// placements voient la même chose. Le côté lac, presque plat, reste tel quel (rive, cabane et roseaux inchangés).
+const BED = { flat: ROAD.edge + 0.4, blend: 8, from: 3, full: 17, window: 7, passes: 3 };
+const OASIS = { x: 116, z: -33, r: 13.5 }; // la cuvette de l'oasis (niveau d'eau fixe) ne bouge pas
+let bed = null;
+function bedProfile() {
+  let h = ROUTE.map((p) => relief(p.x, p.z, false));
+  for (let pass = 0; pass < BED.passes; pass++) {
+    h = h.map((_, i) => {
+      const n = Math.min(BED.window, i, h.length - 1 - i); // fenêtre réduite aux bouts : ils gardent leur hauteur
+      let sum = 0;
+      for (let k = i - n; k <= i + n; k++) sum += h[k];
+      return sum / (2 * n + 1);
+    });
+  }
+  return h;
+}
+function profileAt(s) {
+  let lo = 0, hi = ROUTE.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (ROUTE[mid].s <= s) lo = mid; else hi = mid; }
+  const a = ROUTE[lo], b = ROUTE[hi];
+  return bed[lo] + (bed[hi] - bed[lo]) * Math.min(1, Math.max(0, (s - a.s) / (b.s - a.s || 1)));
+}
+const _bq = {};
+function roadBed(x, z, h) {
+  const q = roadNearest(x, z, _bq);
+  if (!q || q.d >= BED.flat + BED.blend || q.s <= START_S + BED.from) return h;
+  const w = (1 - smooth(BED.flat, BED.flat + BED.blend, q.d)) * smooth(START_S + BED.from, START_S + BED.full, q.s) * smooth(OASIS.r, OASIS.r + 5, Math.hypot(x - OASIS.x, z - OASIS.z));
+  if (w <= 0) return h;
+  bed ||= bedProfile();
+  return h + (profileAt(q.s) - h) * w;
+}
+// Pente sans l'assise : le semis du décor du désert s'en sert pour garder les mêmes tirages (comme heightV6 pour la plaine).
+export function baseGradient(x, z, out = { x: 0, z: 0 }) {
+  const e = 0.6;
+  out.x = (relief(x + e, z, false) - relief(x - e, z, false)) / (2 * e);
+  out.z = (relief(x, z + e, false) - relief(x, z - e, false)) / (2 * e);
+  return out;
+}
+
+// ---------------------------------------------------------------- Anciens chemins et bosses de saut
+// La route est dans road.js. Les anciens chemins de terre ne se voient plus ; leur tracé sert encore à écarter des tirages au
+// hasard (arbres, décor des rives), pour que le reste du monde ne bouge pas.
+const OLD_PATHS = {
   lake: smoothPath([[0, 0], [-16.3, 6.2], [-26, 8.8], [-55, 12.2], [-62, 11], [-78.7, 9.8], [-86, 9], [-102.3, 10.5]]),
   desert: smoothPath([[0, 0], [14, -10.2], [30, -22], [43, -31], [55, -37.5], [66, -43]]),
 };
@@ -109,14 +155,16 @@ function smoothPath(p, n = 4) {
   out.push(p[p.length - 1]);
   return out;
 }
-// rectangle englobant des chemins : la plupart des points du monde sont écartés sans calcul
-const BOX = Object.values(PATHS).flat().reduce((b, [x, z]) => [Math.min(b[0], x - 12), Math.max(b[1], x + 12), Math.min(b[2], z - 12), Math.max(b[3], z + 12)], [1e9, -1e9, 1e9, -1e9]);
-// Distance (m) à l'axe du chemin le plus proche (99 à plus de 12 m de leur rectangle englobant).
-export function pathDistance(x, z) {
+// rectangle englobant : la plupart des points du monde sont écartés sans calcul
+const BOX = Object.values(OLD_PATHS).flat().reduce((b, [x, z]) => [Math.min(b[0], x - 12), Math.max(b[1], x + 12), Math.min(b[2], z - 12), Math.max(b[3], z + 12)], [1e9, -1e9, 1e9, -1e9]);
+// Distance (m) à l'axe de la route (99 au loin).
+export const pathDistance = roadDistance;
+// Distance à l'axe de l'ancien chemin le plus proche (99 à plus de 12 m de leur rectangle englobant).
+export function legacyDistance(x, z) {
   if (x < BOX[0] || x > BOX[1] || z < BOX[2] || z > BOX[3]) return 99;
   let best = 99 * 99;
-  for (const key in PATHS) {
-    const p = PATHS[key];
+  for (const key in OLD_PATHS) {
+    const p = OLD_PATHS[key];
     for (let i = 1; i < p.length; i++) {
       const ax = p[i - 1][0], az = p[i - 1][1], dx = p[i][0] - ax, dz = p[i][1] - az;
       const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
@@ -157,11 +205,11 @@ export function jumpShape(x, z) {
   }
   return h;
 }
-// Terre battue (0..1) : chemins aux bords irréguliers, et le dessus des tremplins.
+// Terre nue (0..1) : le bas-côté irrégulier de la route, et le dessus des tremplins.
 export function trail(x, z) {
   let w = 0;
   const d = pathDistance(x, z);
-  if (d < 5) w = 1 - smooth(1.4, 3.4, d + (vnoise(x * 0.35, z * 0.35) - 0.5) * 1.6);
+  if (d < 6) w = 1 - smooth(ROAD.edge - 0.2, ROAD.edge + 1.3, d + (vnoise(x * 0.35, z * 0.35) - 0.5) * 1.6);
   for (let i = 0; i < JUMPS.length; i++) {
     const j = JUMPS[i], dx = x - j.x, dz = z - j.z;
     if (dx * dx + dz * dz > 196) continue;
@@ -178,9 +226,9 @@ export function jumpZone(x, z, r = 0) {
     return s > -18 && s < 80 && t < (s < 24 ? 8 : 6.5) + r; // 6,5 : un saut pris un peu de travers dérive d'autant
   });
 }
-// Vrai là où aucun arbre ne doit pousser : sur les chemins et dans le dégagement des tremplins.
+// Vrai là où aucun arbre ne doit pousser : sur la route (et les anciens chemins) et dans le dégagement des tremplins.
 export function cleared(x, z) {
-  return pathDistance(x, z) < 4.2 || jumpZone(x, z); // les branches basses débordent d'environ 2 m
+  return roadDistance(x, z) < ROAD.clear + 0.8 || legacyDistance(x, z) < 4.2 || jumpZone(x, z); // les branches basses débordent d'environ 2 m
 }
 // Relief de la version précédente (anneau simple). Sert seulement à world.js pour garder le même tirage des arbres de la plaine.
 export function heightV6(x, z) { return relief(x, z, true); }
@@ -196,17 +244,18 @@ export function biome(x, z, out = {}) {
 }
 
 // Type de sol à (x, z), pour la physique, les traces, les particules et les sons.
-// out : { type: 'grass'|'sand'|'mud'|'water', grip (multiplie l'adhérence), drag (freinage de roulement, 1/s), dust: [r, v, b], water }
+// out : { type: 'road'|'grass'|'sand'|'mud'|'water', grip (multiplie l'adhérence), drag (freinage de roulement, 1/s), dust: [r, v, b], water }
 const _b = {};
 export function surface(x, z, out = {}) {
   biome(x, z, _b); out.water = _b.water;
   if (_b.water > 0.02) { out.type = 'water'; out.grip = 0.55; out.drag = 0.6 + Math.min(_b.water, 1.2) * 2.4; out.dust = SPRAY; }
+  else if (onAsphalt(x, z)) { out.type = 'road'; out.grip = 1.07; out.drag = 0.08; out.dust = ASPHALT; } // un peu mieux que l'herbe
   else if (_b.desert > 0.5) { out.type = 'sand'; out.grip = 0.78; out.drag = 0.32; out.dust = SAND; }
   else if (_b.lake > 0.25) { out.type = 'mud'; out.grip = 0.7; out.drag = 0.3; out.dust = MUD; }
   else { out.type = 'grass'; out.grip = 1; out.drag = 0.11; out.dust = EARTH; }
   return out;
 }
-const EARTH = [0.56, 0.48, 0.38], SAND = [0.86, 0.72, 0.5], MUD = [0.3, 0.25, 0.2], SPRAY = [0.82, 0.88, 0.92];
+const EARTH = [0.56, 0.48, 0.38], SAND = [0.86, 0.72, 0.5], MUD = [0.3, 0.25, 0.2], SPRAY = [0.82, 0.88, 0.92], ASPHALT = [0.46, 0.44, 0.41];
 
 // Pente (dérivées centrées), en m/m.
 export function gradient(x, z, out = { x: 0, z: 0 }) {
