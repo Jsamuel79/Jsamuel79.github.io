@@ -69,5 +69,16 @@ export async function initFeatures(ctx, started = () => false) {
     } catch (e) { console.error('module', m.name, e); }
   }
 }
-export function updateFeatures(dt, ctx) { for (const m of active) if (m.update) m.update(dt, ctx); }
+// Une exception dans un module ne doit pas figer le jeu : il est signalé une fois, puis écarté après 30 échecs.
+export function updateFeatures(dt, ctx) {
+  for (let i = 0; i < active.length; i++) {
+    const m = active[i];
+    if (!m.update) continue;
+    try { m.update(dt, ctx); } catch (e) {
+      m.failures = (m.failures || 0) + 1;
+      if (m.failures === 1) console.error('module', m.name, e);
+      if (m.failures >= 30) active.splice(i--, 1);
+    }
+  }
+}
 export function disposeFeatures(ctx) { for (const m of active.splice(0)) if (m.dispose) m.dispose(ctx); }

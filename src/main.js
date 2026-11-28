@@ -148,7 +148,8 @@ function applyTier() {
   resize();
 }
 function resize() {
-  const w = innerWidth, h = innerHeight;
+  // 1 au moins : un cadre réduit à rien annonce 0 x 0, et le rapport 0 / 0 mettait des NaN dans la caméra puis, pour de bon, dans le feuillage
+  const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
   renderer.setPixelRatio(pixelRatio(tier.dpr, w, h, PIXELS[tierIndex]) * resScale); renderer.setSize(w, h, false);
   setupPost(w, h);
   camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -247,6 +248,9 @@ function frame(now) {
   // voiture
   input.read(inp); Object.assign(ctx.rawInp, inp); if (!ctx.state.carActive) { inp.throttle = inp.brake = inp.steer = 0; inp.hand = true; }
   ctx.inp = inp; car.night = sky.nightness; car.update(dt, inp);
+  // filet : une position devenue invalide (NaN) figerait la voiture et la caméra jusqu'au rechargement
+  if (!Number.isFinite(car.x + car.y + car.z + car.yaw + car.speed)) { car.reset(); camYaw = car.yaw; camY = 5; }
+  if (!Number.isFinite(camYaw + camY)) { camYaw = car.yaw; camY = 5; }
   if (wasGrounded === false && car.grounded && car.landing > 0.15) for (let i = 0; i < 14; i++) dust.spawn(simTime, car.x + (Math.random() - 0.5) * 2, car.y + 0.2, car.z + (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 6, 0.8 + Math.random() * 1.2, (Math.random() - 0.5) * 6, 1.1 + Math.random(), 0.8);
   const landed = wasGrounded === false && car.grounded ? car.landing : 0;
   if (landed > 0.05) ctx.emit('landing', { strength: landed });
@@ -363,7 +367,10 @@ function gpuEnd() {
 }
 
 // ---------------------------------------------------------------- Pause quand l'onglet est caché
-function start() { if (running || lost) return; running = true; last = performance.now(); raf = requestAnimationFrame(frame); }
+// ready : chargement terminé. Avant, ni voiture, ni commandes, ni compteurs : un onglet caché puis montré pendant le chargement
+// lançait la boucle trop tôt (une exception à chaque image, sans fin si le chargement échouait).
+let ready = false;
+function start() { if (!ready || running || lost) return; running = true; last = performance.now(); raf = requestAnimationFrame(frame); }
 function stop() { running = false; cancelAnimationFrame(raf); }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { stop(); audio.suspend(); } else if (!lost) { start(); audio.resume(); } });
 
@@ -402,7 +409,7 @@ load().then(() => {
   if (no.includes('terrain')) terrain.visible = false; if (no.includes('sky')) sky.mesh.visible = false;
   if (params.has('hour')) hour = +params.get('hour');
   if (params.has('freeze')) rateIndex = 2;
-  played = !lost; start();
+  played = !lost; ready = true; start();
   // le ciel HDR (1 Mo, pour les reflets) passe après les modèles, qui comptent plus
   if (tierIndex < 2 && !no.includes('hdr')) features.then(loadDayEnv).catch((e) => console.warn('day sky', e));
   requestAnimationFrame(() => requestAnimationFrame(() => { $('load').classList.add('done'); setTimeout(() => ($('load').hidden = true), 700); }));
