@@ -6,7 +6,8 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { reduce, params, GLSL_NOISE } from "./common.js";
+import { reduce, params, light, simplify, GLSL_NOISE } from "./common.js";
+import { createGovernor } from "./quality.js";
 import { createTux } from "./tux.js";
 import { createLander } from "./lander.js";
 import { createOak } from "./oak.js";
@@ -19,6 +20,9 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.debug.checkShaderErrors = params.has("perf"); // la vérification bloque le fil principal à chaque nouveau programme
+const governor = light ? createGovernor(Math.min(devicePixelRatio, 1.5)) : null;
+const loading = window.__load || { done() {} }; // barre de chargement (script dans la page)
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(36, 1, 0.01, 1500);
@@ -31,7 +35,7 @@ const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.22;
 const sunLight = new THREE.DirectionalLight(0xfff2e2, 3.1);
-sunLight.shadow.mapSize.set(2048, 2048); sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.01;
+sunLight.shadow.mapSize.setScalar(light ? 1024 : 2048); sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.01;
 scene.add(sunLight, sunLight.target);
 const fill = new THREE.DirectionalLight(0x7fa6d6, 0.55); fill.position.set(1, -0.3, -0.6); scene.add(fill); // reflet bleuté de la Terre
 scene.add(new THREE.HemisphereLight(0x1c2c40, 0x05070a, 0.35));
@@ -57,7 +61,7 @@ scene.add(new THREE.HemisphereLight(0x1c2c40, 0x05070a, 0.35));
         gl_FragColor=vec4(col,1.);
       }`,
   })));
-  const rt = new THREE.WebGLCubeRenderTarget(1024, { type: THREE.HalfFloatType });
+  const rt = new THREE.WebGLCubeRenderTarget(light ? 512 : 1024, { type: THREE.HalfFloatType });
   new THREE.CubeCamera(0.1, 100, rt).update(renderer, skyScene);
   scene.background = rt.texture;
 }
@@ -91,7 +95,7 @@ starLayer(260, 9, 26, 1.0, 2.2, 37, 0.45); // poussière proche : bouge le plus 
 
 // ---------- Terre ----------
 const tl = new THREE.TextureLoader();
-const tex = (f, srgb = true) => { const t = tl.load("./assets/textures/" + f); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; };
+const tex = (f, srgb = true) => { const done = () => loading.done(f); const t = tl.load("./v-dc6f65e8422a/assets/textures/" + f, done, undefined, done); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; };
 const sys = new THREE.Group(); scene.add(sys); // tout ce qui tourne quand on fait glisser la planète
 const earthU = { dayMap: { value: tex("earth-day.webp") }, nightMap: { value: tex("earth-night.webp") }, cloudMap: { value: tex("earth-clouds.webp", false) }, sun: sunU, cloudShift: { value: 0 }, hover: { value: 0 } };
 const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), new THREE.ShaderMaterial({
@@ -157,7 +161,7 @@ ring(MOON_ORBIT, 0, MOON_INCL, 0xc9d3dc, 0.12, scene);
 // ---------- Roches : modèle scanné (Poly Haven, CC0), teinté ----------
 const rocks = { proto: null, belt: null, data: [] };
 const mobile = () => innerWidth <= 760;
-new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load("./assets/models/rock.glb", (gltf) => {
+new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load("./v-dc6f65e8422a/assets/models/rock.glb", (gltf) => {
   let mesh = null; gltf.scene.traverse((o) => { if (o.isMesh && !mesh) mesh = o; });
   const geo = mesh.geometry.clone(); geo.computeBoundingSphere(); const bs = geo.boundingSphere;
   geo.translate(-bs.center.x, -bs.center.y, -bs.center.z); geo.scale(1 / bs.radius, 1 / bs.radius, 1 / bs.radius);
@@ -168,7 +172,8 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load("./assets/models/rock.gl
   }
   // ceinture : la plupart grises, une partie aux couleurs du site
   const N = mobile() ? 70 : 140; const bm = mesh.material.clone(); bm.envMapIntensity = 0.3;
-  rocks.belt = new THREE.InstancedMesh(geo, bm, N); rocks.belt.frustumCulled = false;
+  // roches de quelques pixels : allégées sur téléphone ; sphère englobante pour ne rien dessiner quand la ceinture est hors champ
+  rocks.belt = new THREE.InstancedMesh(light ? simplify(geo, 0.36) : geo, bm, N); rocks.belt.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 5.5);
   let s = 2026; const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
   const palette = [HUE.lava, HUE.sun, HUE.mint, HUE.cobalt, 0xa4a9bd, 0xa4a9bd, 0xa4a9bd, 0xa4a9bd];
   for (let i = 0; i < N; i++) {
@@ -177,7 +182,8 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load("./assets/models/rock.gl
     rocks.belt.setColorAt(i, new THREE.Color(palette[(r() * palette.length) | 0]).lerp(new THREE.Color(0xffffff), 0.2));
   }
   sys.add(rocks.belt);
-});
+  loading.done("rock.glb");
+}, (e) => e.total && loading.done("rock.glb", Math.min(0.99, e.loaded / e.total)), () => loading.done("rock.glb"));
 
 // ---------- Satellite relais ----------
 const relay = new THREE.Group();
@@ -236,8 +242,14 @@ for (const o of Object.values(OBJ)) {
   o.d = o.O.clone().normalize().negate().multiplyScalar(0.75).addScaledVector(SUN, 0.55).add(new THREE.Vector3(0, o.up, 0)).normalize();
   o.yaw = Math.atan2(o.d.x, o.d.z) + o.face; o.F = o.O.clone().add(new THREE.Vector3(0, 0.22, 0));
 }
-const oak = createOak(), term = createTerminal(), rack = createRack();
-[[oak, OBJ.oak], [term, OBJ.term], [rack, OBJ.rack]].forEach(([m, o]) => { m.root.scale.setScalar(o.s); m.root.position.copy(o.O); m.root.rotation.y = o.yaw; scene.add(m.root); o.m = m; });
+// Ces trois objets sont loin de la première vue : construits après elle, un par un (ou tout de suite si on y arrive).
+const SKILLS = [[OBJ.oak, createOak], [OBJ.term, createTerminal], [OBJ.rack, createRack]];
+function build(n) {
+  const [o, create] = SKILLS[n];
+  if (o.m) return;
+  const m = create(); m.root.scale.setScalar(o.s); m.root.position.copy(o.O); m.root.rotation.y = o.yaw; scene.add(m.root); o.m = m;
+  if (n === 2) m.update(0, 0, reduce, false, renderer.getPixelRatio());
+}
 
 // ---------- Étapes du voyage (une par section) ----------
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -321,7 +333,7 @@ addEventListener("keydown", (e) => { // au clavier : flèches gauche/droite quan
 let W = 0, H = 0;
 function layout() {
   if (W === innerWidth && H === innerHeight) return; W = innerWidth; H = innerHeight;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(W, H, false);
+  renderer.setPixelRatio(governor ? governor.ratio : Math.min(devicePixelRatio, 1.5)); renderer.setSize(W, H, false);
   starMat.uniforms.pr.value = renderer.getPixelRatio();
   camera.aspect = W / H;
   if (W > 760) { camera.fov = 36; camera.setViewOffset(W, H, -W * 0.17, 0, W, H); }
@@ -340,13 +352,43 @@ const clock = new THREE.Clock(); let simT = 0;
 const dummy = new THREE.Object3D(), q = new THREE.Quaternion(), closest = V(), push = V(), wp = V();
 const camPos = V(), camTgt = V(), ka = V(), kb = V();
 const ft = (window.__ft = []);
-let waved = false, landT = null, rackLit = false;
+let waved = false, landT = null, landerSeen = false, raf = 0;
 
-function frame() {
-  requestAnimationFrame(frame);
-  const dt = Math.min(clock.getDelta(), 0.05); if (params.has("perf")) ft.push(dt);
+// Préchauffage après la première vue : programmes compilés (avec et sans ombres), puis chaque étape dessinée une fois,
+// juste avant l'image réelle qui la recouvre. Ni compilation ni envoi de géométrie au moment d'arriver sur un objet.
+const warmQueue = [];
+function warm(k) {
+  const K = KEYS[k](); camera.position.copy(K.pos); camera.up.copy(K.up || UP); camera.lookAt(K.tgt);
+  const o = k >= 3 ? SKILLS[k - 3][0] : null;
+  const was = o && [o.m.root.visible, o.m.root.scale.x];
+  if (o) { o.m.root.visible = true; o.m.root.scale.setScalar(o.s); }
+  const tuxWas = [tuxSpin.visible, tuxSpin.scale.x]; if (k === 1) { tuxSpin.visible = true; tuxSpin.scale.setScalar(1); }
+  const shadow = sunLight.castShadow; sunLight.castShadow = true;
+  sunLight.target.position.copy(K.tgt); sunLight.position.copy(K.tgt).addScaledVector(SUN, 5); sunLight.target.updateMatrixWorld();
+  renderer.render(scene, camera);
+  sunLight.castShadow = shadow;
+  if (o) { o.m.root.visible = was[0]; o.m.root.scale.setScalar(was[1]); }
+  tuxSpin.visible = tuxWas[0]; tuxSpin.scale.setScalar(tuxWas[1]);
+}
+async function prepare() {
+  const pause = () => new Promise((ok) => setTimeout(ok, 120));
+  for (let n = 0; n < SKILLS.length; n++) { await pause(); build(n); }
+  await pause();
+  const shadow = sunLight.castShadow, compiled = [];
+  for (const on of [true, false]) { sunLight.castShadow = on; compiled.push(renderer.compileAsync(scene, camera)); }
+  sunLight.castShadow = shadow;
+  await Promise.all(compiled);
+  warmQueue.push(1, 2, 3, 4, 5);
+}
+
+let frames = 0;
+function frame(now) {
+  raf = requestAnimationFrame(frame);
+  const raw = clock.getDelta(), dt = Math.min(raw, 0.05); if (params.has("perf")) ft.push(dt);
   if (document.hidden) return;
+  if (governor && governor.frame(raw * 1000)) { W = 0; }
   layout();
+  if (warmQueue.length && ++frames % 6 === 0) warm(warmQueue.shift());
   const still = reduce; const adt = still ? 0 : dt; simT += adt;
   P = progress();
   const sec = Math.round(P);
@@ -386,21 +428,24 @@ function frame() {
   // l'atterrisseur attend en vol stationnaire, puis se pose sous nos yeux quand la caméra arrive
   if (Math.abs(P - 2) < 0.12 && landT === null) landT = simT;
   if (P < 1.4 || P > 2.6) landT = null;
-  lander.update(simT, still ? 1 : landT === null ? 0 : THREE.MathUtils.clamp((simT - landT) / 4, 0, 1), still);
+  if (Math.abs(P - 2) < 1.5 || !landerSeen) { lander.update(simT, still ? 1 : landT === null ? 0 : THREE.MathUtils.clamp((simT - landT) / 4, 0, 1), still); landerSeen = true; }
 
   // caméra de profondeur, terminal, baie : animés seulement à proximité
-  OBJ.oak.m.root.rotation.y = OBJ.oak.yaw + drag.objYaw[0];
-  OBJ.term.m.root.rotation.y = OBJ.term.yaw + drag.objYaw[1];
-  OBJ.rack.m.root.rotation.y = OBJ.rack.yaw + drag.objYaw[2];
   // chacun n'existe qu'autour de son étape : vu de la Lune ou de Tux, rien ne se glisse derrière le texte
-  [OBJ.oak, OBJ.term, OBJ.rack].forEach((o, n) => { const v = 1 - THREE.MathUtils.smoothstep(Math.abs(P - 3 - n), 0.75, 1.0); o.m.root.scale.setScalar(o.s * Math.max(v, 1e-4)); o.m.root.visible = v > 0.001; });
+  SKILLS.forEach(([o], n) => {
+    const dist = Math.abs(P - 3 - n);
+    if (dist < 1.2) build(n);
+    if (!o.m) return;
+    const v = 1 - THREE.MathUtils.smoothstep(dist, 0.75, 1.0);
+    o.m.root.rotation.y = o.yaw + drag.objYaw[n]; o.m.root.scale.setScalar(o.s * Math.max(v, 1e-4)); o.m.root.visible = v > 0.001;
+  });
   if (Math.abs(P - 3) < 1.2) {
     let aim = null;
     if (pointer.active && sec === 3) { wp.copy(OBJ.oak.O).y += 0.42 * OBJ.oak.s * 2.3; wp.project(camera); aim = { x: (pointer.ndc.x - wp.x) / 0.6, y: (pointer.ndc.y - wp.y) / 0.6 }; }
-    oak.update(simT, adt, still, Math.abs(P - 3) < 0.3, aim);
+    OBJ.oak.m.update(simT, adt, still, Math.abs(P - 3) < 0.3, aim);
   }
-  if (Math.abs(P - 4) < 1.2) term.update(simT, adt, still, Math.abs(P - 4) < 0.35);
-  if (Math.abs(P - 5) < 1.2 || !rackLit) { rack.update(simT, adt, still, Math.abs(P - 5) < 0.3, renderer.getPixelRatio()); rackLit = true; }
+  if (Math.abs(P - 4) < 1.2) OBJ.term.m.update(simT, adt, still, Math.abs(P - 4) < 0.35);
+  if (Math.abs(P - 5) < 1.2) OBJ.rack.m.update(simT, adt, still, Math.abs(P - 5) < 0.3, renderer.getPixelRatio());
 
   // caméra
   const i = Math.min(Math.floor(P), KEYS.length - 2), t = still ? Math.round(P - i) : P - i;
@@ -450,9 +495,15 @@ function frame() {
 
   starMat.uniforms.time.value = simT;
   renderer.render(scene, camera);
-
+  if (!shown) { shown = true; loading.done("scene"); prepare(); }
 }
-measure(); requestAnimationFrame(frame);
+let shown = false;
+// onglet caché : la boucle s'arrête vraiment, et reprend sans à-coup
+document.addEventListener("visibilitychange", () => {
+  cancelAnimationFrame(raf);
+  if (!document.hidden) { clock.getDelta(); raf = requestAnimationFrame(frame); }
+});
+measure(); raf = requestAnimationFrame(frame);
 
 // Pour les vidéos de contrôle : où sont la Terre et un astéroïde à l'écran.
 if (params.has("perf")) window.__probe = () => {
@@ -484,4 +535,4 @@ if (params.has("probe")) window.__stops = (phases = [0]) => {
   }
   moonState.phase = ph0; return res;
 };
-if (params.has("probe")) window.__dbg = () => ({ P, cam: camera.position.toArray().map((v) => +v.toFixed(2)), oak: { yaw: +oak.state.yaw.toFixed(2), pitch: +oak.state.pitch.toFixed(2) }, objs: [OBJ.oak, OBJ.term, OBJ.rack].map((o) => ({ vis: o.m.root.visible, s: +o.m.root.scale.x.toFixed(3), wp: o.m.root.getWorldPosition(V()).toArray().map((v) => +v.toFixed(2)), n: (() => { let c = 0; o.m.root.traverse((x) => x.isMesh && c++); return c; })() })) });
+if (params.has("probe")) window.__dbg = () => (SKILLS.forEach((_, n) => build(n)), { P, cam: camera.position.toArray().map((v) => +v.toFixed(2)), oak: { yaw: +oak.state.yaw.toFixed(2), pitch: +oak.state.pitch.toFixed(2) }, objs: [OBJ.oak, OBJ.term, OBJ.rack].map((o) => ({ vis: o.m.root.visible, s: +o.m.root.scale.x.toFixed(3), wp: o.m.root.getWorldPosition(V()).toArray().map((v) => +v.toFixed(2)), n: (() => { let c = 0; o.m.root.traverse((x) => x.isMesh && c++); return c; })() })), ratio: renderer.getPixelRatio() });

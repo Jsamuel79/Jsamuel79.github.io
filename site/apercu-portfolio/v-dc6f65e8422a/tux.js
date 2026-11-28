@@ -2,7 +2,7 @@
 // Tux : mascotte de Larry Ewing, dessinée avec The GIMP.
 import * as THREE from "three";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
-import { noise2 } from "./common.js";
+import { noise2, light } from "./common.js";
 
 // Profil du corps (rayon, hauteur), hauteur totale 1.
 const PROFILE = [
@@ -52,7 +52,7 @@ function makeTux() {
   const glossBlack = new THREE.MeshPhysicalMaterial({ color: 0x020202, roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05 });
 
   // Corps et tête : une seule surface de révolution, sans couture visible.
-  let geo = new THREE.LatheGeometry(pts, 160, Math.PI);
+  let geo = new THREE.LatheGeometry(light ? pts.filter((_, i) => i % 2 === 0) : pts, light ? 96 : 160, Math.PI);
   geo.deleteAttribute("uv"); geo.deleteAttribute("normal");
   geo = mergeVertices(geo, 1e-5);
   const pos = geo.attributes.position;
@@ -123,7 +123,7 @@ function grainNormal(size = 256, seed = 1, amp = 1, stretch = 1) {
 
 function makeFloe() {
   const n = noise2(11), n2 = noise2(5);
-  const SEG = 180, RINGS = 22, SIDE = 7, DEPTH = 0.34;
+  const SEG = light ? 120 : 180, RINGS = 22, SIDE = 7, DEPTH = 0.34;
   let sd = 23; const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
   const K = 12, ang = [], rad = [];
   for (let i = 0; i < K; i++) { ang.push((i + 0.15 + rnd() * 0.7) / K * Math.PI * 2); rad.push(0.84 + rnd() * 0.3); }

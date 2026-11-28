@@ -3,6 +3,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { mergeStatic } from "./common.js";
 
 const U = 0.0445, W = 0.6, D = 0.72, PLINTH = 0.07, NU = 15, PW = 0.4826, ZF = D / 2 - 0.055;
 const yU = (u) => PLINTH + (u - 1) * U; // bas de l'unité u (1 = en bas)
@@ -151,6 +152,8 @@ export function createRack() {
   const rm = new THREE.MeshStandardMaterial({ map: railTex(), metalness: 0.6, roughness: 0.45 });
   for (const sx of [-1, 1]) { const rail = add(new THREE.Mesh(new THREE.BoxGeometry(0.018, NU * U, 0.03), [steel, steel, steel, steel, rm, steel])); rail.position.set(sx * (PW / 2 - 0.009), PLINTH + NU * U / 2, ZF - 0.016); }
 
+  const handleMat = new THREE.MeshStandardMaterial({ color: 0x7c828a, metalness: 0.9, roughness: 0.3 });
+  const strapMat = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.9 });
   // unités
   const leds = [], plugs = [];
   let switchPorts = null, patchPorts = null, lcd = null;
@@ -167,7 +170,7 @@ export function createRack() {
     // poignées des serveurs
     if (type.startsWith("server") || type === "storage" || type === "ups") for (const sx of [-1, 1]) {
       const hp = new THREE.CatmullRomCurve3([V(0, -n * U * 0.3, 0), V(0, -n * U * 0.3, 0.016), V(0, n * U * 0.3, 0.016), V(0, n * U * 0.3, 0)], false, "catmullrom", 0.1);
-      const hm = add(new THREE.Mesh(new THREE.TubeGeometry(hp, 16, 0.0028, 6), new THREE.MeshStandardMaterial({ color: 0x7c828a, metalness: 0.9, roughness: 0.3 })));
+      const hm = add(new THREE.Mesh(new THREE.TubeGeometry(hp, 16, 0.0028, 6), handleMat));
       hm.position.set(sx * (PW / 2 - 0.01), y0 + n * U / 2, ZF + 0.004);
     }
     if (type === "manager") for (let i = 0; i < 5; i++) {
@@ -211,12 +214,14 @@ export function createRack() {
       geos[k % 2 ? "grey" : "blue"].push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, "catmullrom", 0.4), 40, 0.0027, 6));
       const bg = boot.clone(); bg.translate(p.x, p.y, p.z + 0.01); geos[k % 2 ? "grey" : "blue"].push(bg);
     }
-    for (const y of [yU(10), yU(8)]) { const strap = add(new THREE.Mesh(new THREE.TorusGeometry(0.011, 0.0025, 6, 18), new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.9 }))); strap.rotation.x = Math.PI / 2; strap.position.set(0.223, y, ZF + 0.017); }
+    for (const y of [yU(10), yU(8)]) { const strap = add(new THREE.Mesh(new THREE.TorusGeometry(0.011, 0.0025, 6, 18), strapMat)); strap.rotation.x = Math.PI / 2; strap.position.set(0.223, y, ZF + 0.017); }
   }
   for (const k in geos) if (geos[k].length) {
     const all = geos[k].map((g) => (g.index ? g.toNonIndexed() : g)); all.forEach((g) => { g.deleteAttribute("uv"); });
     add(new THREE.Mesh(mergeGeometries(all), new THREE.MeshStandardMaterial({ color: cableCol[k], roughness: 0.45 })));
   }
+
+  mergeStatic(root); // armoire, façades et câbles ne bougent pas
 
   // voyants : petits rectangles émissifs et un halo additif
   const live = leds.filter((l) => l.kind !== "port" || connected.includes(leds.filter((x) => x.kind === "port").indexOf(l)));

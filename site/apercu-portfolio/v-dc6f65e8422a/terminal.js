@@ -20,7 +20,7 @@ function makeScreenText() {
   const W = 704, H = 528, c = document.createElement("canvas"); c.width = W; c.height = H; const g = c.getContext("2d");
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.NoColorSpace; tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
   let family = "monospace";
-  const face = new FontFace("Fragment Mono", "url(./assets/fonts/fragment-mono-400.woff2)");
+  const face = new FontFace("Fragment Mono", "url(./v-dc6f65e8422a/assets/fonts/fragment-mono-400.woff2)");
   let onReady = null;
   face.load().then((f) => { document.fonts.add(f); family = '"Fragment Mono", monospace'; onReady && onReady(); }).catch(() => {});
   function draw(lines, cursorOn) {

@@ -8,8 +8,8 @@
 <meta name="description" content="Samuel Jaglale, software engineer in La Réunion.">
 <link rel="icon" href="data:,">
 <style>
-@font-face { font-family: "Atkinson"; src: url(./assets/fonts/atkinson-400.woff2) format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Atkinson"; src: url(./assets/fonts/atkinson-700.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Atkinson"; src: url(./v-dc6f65e8422a/assets/fonts/atkinson-400.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Atkinson"; src: url(./v-dc6f65e8422a/assets/fonts/atkinson-700.woff2) format("woff2"); font-weight: 700; font-display: swap; }
 
 :root {
   --bg: #04070c;
@@ -71,6 +71,15 @@ h2 { margin: 0; font-size: 44px; line-height: 1.05; letter-spacing: -0.02em; }
 
 .touch { display: none; }
 @media (hover: none) { .fine { display: none; } .touch { display: inline; } }
+/* barre de chargement : là où la planète va apparaître ; la scène arrive en fondu quand tout est prêt */
+.loader { position: fixed; left: 67%; top: 50%; width: 180px; height: 2px; margin: -1px 0 0 -90px; z-index: 3; overflow: hidden; pointer-events: none; background: var(--rule); transition: opacity 300ms ease-out; }
+.loader[hidden] { display: none; }
+.loader span { position: absolute; inset: 0; background: var(--gold); transform: scaleX(0); transform-origin: left; transition: transform 200ms ease-out; }
+.loader.done { opacity: 0; }
+#scene { transition: opacity 600ms ease-out; }
+.loading #scene { opacity: 0; }
+@media (max-width: 760px) { .loader { left: 50%; top: 27%; width: 140px; margin-left: -70px; } }
+@media (prefers-reduced-motion: reduce) { .loader, .loader span, #scene { transition: none; } }
 .label { position: fixed; left: 0; top: 0; z-index: 4; pointer-events: none; font-size: 14px; font-weight: 700; opacity: 0; transition: opacity 150ms ease-out; white-space: nowrap; text-shadow: 0 1px 8px #000; }
 
 @media (max-width: 760px) {
@@ -90,11 +99,78 @@ h2 { margin: 0; font-size: 44px; line-height: 1.05; letter-spacing: -0.02em; }
 }
 </style>
 <script type="importmap">
-{ "imports": { "three": "./lib/three.module.js", "three/addons/": "./lib/addons/" } }
+{ "imports": { "three": "./v-dc6f65e8422a/lib/three.module.js", "three/addons/": "./v-dc6f65e8422a/lib/addons/" } }
 </script>
+<script>
+// Barre de chargement : part des fichiers de la scène déjà arrivés, pondérée par leur poids (Ko).
+// Elle ne bloque jamais : le texte est là dès le départ, et un échec ou 12 secondes l'effacent.
+(() => {
+  const kb = {
+    "scene.js": 36, "common.js": 5, "quality.js": 1, "tux.js": 13, "lander.js": 8, "oak.js": 12, "rack.js": 20, "terminal.js": 18,
+    "three.module.js": 647, "three.core.js": 1424, "GLTFLoader.js": 115, "SkeletonUtils.js": 11, "meshopt_decoder.module.js": 29,
+    "RoomEnvironment.js": 5, "RoundedBoxGeometry.js": 6, "BufferGeometryUtils.js": 37,
+    "atkinson-400.woff2": 17, "atkinson-700.woff2": 17, "fragment-mono-400.woff2": 25,
+    "earth-day.webp": 90, "earth-night.webp": 45, "earth-clouds.webp": 86, "moon-2k.webp": 681, "rock.glb": 417,
+    scene: 600, // construction de la scène et première image
+  };
+  const total = Object.values(kb).reduce((a, b) => a + b, 0), got = {}, root = document.documentElement;
+  let ended = false;
+  const paint = () => {
+    const el = document.getElementById("loader");
+    if (!el || ended) return;
+    const part = Object.keys(kb).reduce((a, k) => a + kb[k] * (got[k] || 0), 0) / total;
+    el.hidden = false; el.setAttribute("aria-valuenow", Math.round(part * 100)); el.firstElementChild.style.transform = `scaleX(${part})`;
+  };
+  const end = () => {
+    if (ended) return;
+    ended = true; clearTimeout(timer); root.classList.remove("loading");
+    const el = document.getElementById("loader");
+    if (el) { el.classList.add("done"); setTimeout(() => (el.hidden = true), 400); }
+  };
+  const done = (url, part = 1) => {
+    const k = String(url).split("?")[0].split("/").pop();
+    if (!(k in kb)) return;
+    got[k] = Math.max(got[k] || 0, part); paint();
+    if (Object.keys(kb).every((n) => got[n] >= 1)) end();
+  };
+  window.__load = { done };
+  root.classList.add("loading");
+  const timer = setTimeout(end, 12000);
+  const file = (e) => {
+    const t = e.target;
+    if (t.tagName === "LINK") done(t.href);
+    else if (t.tagName === "SCRIPT" && e.type === "error") end();
+  };
+  document.addEventListener("load", file, true);
+  document.addEventListener("error", file, true);
+  addEventListener("error", end); // erreur dans la scène (WebGL absent, par exemple)
+  document.addEventListener("DOMContentLoaded", paint);
+})();
+</script>
+<link rel="modulepreload" href="./v-dc6f65e8422a/scene.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/common.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/quality.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/tux.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/lander.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/oak.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/rack.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/terminal.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/lib/three.module.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/lib/three.core.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/lib/addons/loaders/GLTFLoader.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/lib/addons/utils/SkeletonUtils.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/lib/addons/libs/meshopt_decoder.module.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/lib/addons/environments/RoomEnvironment.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/lib/addons/geometries/RoundedBoxGeometry.js">
+<link rel="modulepreload" href="./v-dc6f65e8422a/lib/addons/utils/BufferGeometryUtils.js">
+<link rel="preload" as="font" type="font/woff2" href="./v-dc6f65e8422a/assets/fonts/atkinson-400.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="./v-dc6f65e8422a/assets/fonts/atkinson-700.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="./v-dc6f65e8422a/assets/fonts/fragment-mono-400.woff2" crossorigin>
 </head>
 <body>
 <canvas id="scene" tabindex="0" aria-label="3D scene: Earth with orbiting asteroids, Tux on an ice floe, a lander on the Moon, a depth camera on a small tripod, an old terminal where shell commands are typed, and a server rack. Drag, or use the left and right arrow keys, to turn the object in view."></canvas>
+
+<div class="loader" id="loader" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><span></span></div>
 
 <header class="top">
   <a class="name" href="#top">Samuel Jaglale</a>
@@ -170,13 +246,16 @@ h2 { margin: 0; font-size: 44px; line-height: 1.05; letter-spacing: -0.02em; }
         <li><a href="https://www.linkedin.com/in/samuel-jaglale-dalleau-b1a2b5346/">LinkedIn</a></li>
         <li><a href="mailto:samuel.jaglale-dalleau@epitech.eu">Email</a></li>
       </ul>
-      <p class="credit">Earth and Moon textures by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, resized and converted. Asteroids: scanned rock by Rico Cilliers and Greg Zaal (Poly Haven, CC0). Tux by Larry Ewing, drawn with The GIMP. Fonts: Atkinson Hyperlegible and Fragment Mono, <a href="./assets/fonts/atkinson-hyperlegible-OFL.txt">SIL Open Font License</a> (<a href="./assets/fonts/fragment-mono-OFL.txt">Fragment Mono</a>). 3D rendering: three.js, <a href="./lib/LICENSE-three.txt">MIT License</a>.</p>
+      <p class="credit">Earth and Moon textures by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, resized and converted. Asteroids: scanned rock by Rico Cilliers and Greg Zaal (Poly Haven, CC0). Tux by Larry Ewing, drawn with The GIMP. Fonts: Atkinson Hyperlegible and Fragment Mono, <a href="./v-dc6f65e8422a/assets/fonts/atkinson-hyperlegible-OFL.txt">SIL Open Font License</a> (<a href="./v-dc6f65e8422a/assets/fonts/fragment-mono-OFL.txt">Fragment Mono</a>). 3D rendering: three.js, <a href="./v-dc6f65e8422a/lib/LICENSE-three.txt">MIT License</a>.</p>
     </div>
   </section>
 </main>
 
 <div class="label" id="label" aria-hidden="true"></div>
 
-<script type="module" src="./scene.js"></script>
+<script type="module" src="./v-dc6f65e8422a/scene.js"></script>
+<script>
+if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {}));
+</script>
 </body>
 </html>

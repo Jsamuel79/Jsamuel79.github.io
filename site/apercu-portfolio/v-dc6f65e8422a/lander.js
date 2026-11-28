@@ -1,6 +1,6 @@
 // Atterrisseur modelé en code. Il se pose sur la Lune quand on arrive à sa section.
 import * as THREE from "three";
-import { foilNormal } from "./common.js";
+import { foilNormal, mergeStatic } from "./common.js";
 
 function strut(a, b, r, mat) {
   const d = b.clone().sub(a); const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, d.length(), 12), mat);
@@ -65,6 +65,7 @@ function makeLander() {
   // balise clignotante
   const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff3b2f }));
   beacon.position.set(0.1, 1.275, 0.0); g.add(beacon);
+  mergeStatic(g, new Set([dishPivot, beacon]));
   return { g, dishPivot, beacon };
 }
 

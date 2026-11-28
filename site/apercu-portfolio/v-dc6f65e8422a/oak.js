@@ -3,6 +3,7 @@
 // Vivante : voyant qui respire, mise au point, léger suivi du pointeur, cône de vision discret.
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { mergeStatic } from "./common.js";
 
 // Aluminium brossé : rugosité striée dans le sens de la longueur.
 function brushed() {
@@ -108,6 +109,7 @@ export function createOak() {
   const groove = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.004, 0.004), mats.ring); groove.position.set(0, BODY_Y + 0.141, 0); head.add(groove);
   head.traverse((o) => { if (o.isMesh && o !== led) o.castShadow = o.receiveShadow = true; });
   tri.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
+  mergeStatic(tri);
 
   // ---------- cône de vision ----------
   const CL = 0.8, cone = makeCone(CL); cone.g.position.set(0, BODY_Y, Z + 0.01); head.add(cone.g);

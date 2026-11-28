@@ -2,5 +2,5 @@ Earth and Moon textures: Solar System Scope, https://www.solarsystemscope.com/te
   CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ (resized and converted to WebP).
 Rock model: "namaqualand_boulder_02", Rico Cilliers and Greg Zaal, https://polyhaven.com, CC0.
 Tux: Larry Ewing, drawn with The GIMP. 3D version modelled in code for this page.
-Fonts: Atkinson Hyperlegible and Fragment Mono, SIL Open Font License (assets/fonts/*-OFL.txt).
-3D rendering: three.js, MIT License (lib/LICENSE-three.txt).
+Fonts: Atkinson Hyperlegible and Fragment Mono, SIL Open Font License (v-dc6f65e8422a/assets/fonts/*-OFL.txt).
+3D rendering: three.js, MIT License (v-dc6f65e8422a/lib/LICENSE-three.txt).
