@@ -1,8 +1,10 @@
 // Lac : canards (colvert mâle et femelle) et cygnes modelés en code (sections lissées, cou en tube effilé),
-// instanciés (corps + tête-cou, deux appels de dessin par variété), et leur nage.
+// instanciés (corps + tête-cou, deux appels de dessin par variété ; un seul pour les petits), et leur nage. Deux familles
+// (cane et canetons, cygne et cygneaux) et un couple restent près du joueur : autour du ponton, ou à distance de la barque.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { pierNearest, PIER } from './lake-logic.js';
+import { pierPoint, pierCoords } from './lake-layout.js';
 
 const C = (h) => new THREE.Color(h);
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -18,7 +20,7 @@ function geometry(pos, col, idx) {
 const catmull = (a, b, c, d, t) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t * t * t);
 
 // Volume par sections le long de Z. stations : [z, demi-largeur, y du centre, haut, bas]. color(p, up) -> THREE.Color.
-function loft(stations, color, { sub = 4, ring = 20, x = 0 } = {}) {
+function loft(stations, color, { sub = 3, ring = 14, x = 0 } = {}) {
   const pos = [], col = [], idx = [], rows = [], at = (i) => stations[Math.max(0, Math.min(stations.length - 1, i))];
   for (let i = 0; i < stations.length - 1; i++) {
     for (let k = 0; k < sub + (i === stations.length - 2 ? 1 : 0); k++) {
@@ -41,7 +43,7 @@ function loft(stations, color, { sub = 4, ring = 20, x = 0 } = {}) {
   return geometry(pos, col, idx);
 }
 // Tube de rayon variable le long d'une courbe (cou).
-function neck(points, r0, r1, color, seg = 22, ring = 14) {
+function neck(points, r0, r1, color, seg = 14, ring = 10) {
   const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
   const frames = curve.computeFrenetFrames(seg, false), pos = [], col = [], idx = [], p = new THREE.Vector3(), c = new THREE.Vector3();
   for (let i = 0; i <= seg; i++) {
@@ -60,7 +62,7 @@ function neck(points, r0, r1, color, seg = 22, ring = 14) {
   return geometry(pos, col, idx);
 }
 function dot(r, x, y, z, color, sx = 1, sy = 1, sz = 1) {
-  const g = new THREE.SphereGeometry(r, 10, 8); g.deleteAttribute('uv'); g.scale(sx, sy, sz); g.translate(x, y, z);
+  const g = new THREE.SphereGeometry(r, 8, 6); g.deleteAttribute('uv'); g.scale(sx, sy, sz); g.translate(x, y, z);
   const n = g.attributes.position.count, col = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) { col[i * 3] = color.r; col[i * 3 + 1] = color.g; col[i * 3 + 2] = color.b; }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -83,14 +85,14 @@ function duck(male) {
     c.lerp(body.chest, smooth(0.09, 0.13, p.z)).lerp(body.rear, smooth(-0.16, -0.19, p.z));
     c.lerp(body.tail, smooth(-0.235, -0.25, p.z));
     return speckle(c, p);
-  }, { sub: 5 });
+  }, { sub: 4, ring: 16 });
   const wing = (s) => loft([
     [-0.262, 0.003, 0.112, 0.003, 0.003], [-0.19, 0.017, 0.108, 0.022, 0.02], [-0.07, 0.026, 0.09, 0.045, 0.04], [0.05, 0.026, 0.082, 0.042, 0.04], [0.12, 0.003, 0.082, 0.004, 0.004],
   ], (p) => {
     const c = body.wing.clone().lerp(body.tip, smooth(-0.14, -0.24, p.z));
     if (p.z > -0.12 && p.z < -0.04 && p.y < 0.088) c.set('#2c3fae'); // miroir de l'aile
     return speckle(c, p);
-  }, { x: s * 0.093, ring: 12 });
+  }, { x: s * 0.093, ring: 10 });
 
   // tête et cou, origine au pied du cou
   const green = C('#0f4a30'), white = C('#eeeae0'), brown = body.chest, face = male ? green : C('#a07c52'), crown = male ? green : C('#4a3320');
@@ -108,7 +110,7 @@ function duck(male) {
   });
   const beak = loft([
     [0.095, 0.018, 0.147, 0.016, 0.013], [0.125, 0.019, 0.14, 0.01, 0.008], [0.155, 0.018, 0.135, 0.006, 0.005], [0.172, 0.012, 0.134, 0.004, 0.003], [0.178, 0.002, 0.134, 0.001, 0.001],
-  ], () => bill, { ring: 12 });
+  ], () => bill, { ring: 8 });
   const eye = C('#050505');
   return {
     body: merge([hull, wing(1), wing(-1)]),
@@ -123,17 +125,17 @@ function swan() {
   const hull = loft([
     [-0.74, 0.004, 0.3, 0.004, 0.004], [-0.62, 0.06, 0.235, 0.04, 0.055], [-0.45, 0.16, 0.15, 0.12, 0.16], [-0.2, 0.25, 0.1, 0.18, 0.22],
     [0.08, 0.265, 0.09, 0.18, 0.22], [0.28, 0.22, 0.09, 0.155, 0.21], [0.42, 0.13, 0.11, 0.11, 0.16], [0.5, 0.05, 0.13, 0.06, 0.08], [0.52, 0.003, 0.135, 0.003, 0.003],
-  ], plume, { sub: 5, ring: 24 });
+  ], plume, { sub: 4, ring: 18 });
   const wing = (s) => loft([
     [-0.7, 0.004, 0.33, 0.004, 0.004], [-0.52, 0.035, 0.31, 0.055, 0.05], [-0.28, 0.065, 0.24, 0.13, 0.1], [-0.02, 0.072, 0.205, 0.13, 0.11], [0.18, 0.055, 0.17, 0.095, 0.09], [0.31, 0.004, 0.165, 0.004, 0.004],
-  ], plume, { x: s * 0.17, ring: 14, sub: 5 });
-  const tube = neck([[0, -0.07, -0.09], [0, 0.06, 0.1], [0, 0.2, 0.16], [0, 0.36, 0.1], [0, 0.5, 0.07], [0, 0.59, 0.11], [0, 0.605, 0.17]], 0.105, 0.035, () => white, 36);
+  ], plume, { x: s * 0.17, ring: 10, sub: 3 });
+  const tube = neck([[0, -0.07, -0.09], [0, 0.06, 0.1], [0, 0.2, 0.16], [0, 0.36, 0.1], [0, 0.5, 0.07], [0, 0.59, 0.11], [0, 0.605, 0.17]], 0.105, 0.035, () => white, 22);
   const head = loft([
     [0.13, 0.003, 0.6, 0.003, 0.003], [0.15, 0.036, 0.603, 0.036, 0.034], [0.19, 0.046, 0.6, 0.044, 0.038], [0.235, 0.036, 0.588, 0.034, 0.032], [0.262, 0.022, 0.578, 0.022, 0.022], [0.27, 0.003, 0.576, 0.003, 0.003],
   ], (p) => (p.z > 0.232 && p.y > 0.57 && Math.abs(p.x) > 0.008 ? black : white));
   const beak = loft([
     [0.235, 0.025, 0.584, 0.025, 0.022], [0.285, 0.022, 0.562, 0.018, 0.015], [0.335, 0.016, 0.538, 0.011, 0.009], [0.365, 0.01, 0.524, 0.007, 0.005], [0.374, 0.002, 0.52, 0.001, 0.001],
-  ], (p) => (p.z > 0.352 ? black : orange), { ring: 12 });
+  ], (p) => (p.z > 0.352 ? black : orange), { ring: 8 });
   return {
     body: merge([hull, wing(1), wing(-1)]),
     head: merge([tube, head, beak, dot(0.019, 0, 0.61, 0.248, black, 0.8, 0.9, 1.1), dot(0.0075, 0.036, 0.61, 0.215, black), dot(0.0075, -0.036, 0.61, 0.215, black)]),
@@ -141,45 +143,80 @@ function swan() {
   };
 }
 
+// ---------------------------------------------------------------- Petits : caneton (duvet jaune, dos brun), cygneau (gris)
+function chick({ down, back, bill }) {
+  const hull = loft([
+    [-0.12, 0.004, 0.05, 0.004, 0.004], [-0.08, 0.045, 0.036, 0.035, 0.04], [0, 0.066, 0.032, 0.055, 0.055], [0.07, 0.05, 0.038, 0.046, 0.048], [0.11, 0.004, 0.052, 0.004, 0.004],
+  ], (p, up) => down.clone().lerp(back, smooth(0.35, 0.85, up)), { sub: 2, ring: 10 });
+  const head = loft([
+    [0.035, 0.004, 0.103, 0.004, 0.004], [0.055, 0.032, 0.103, 0.036, 0.034], [0.09, 0.043, 0.106, 0.043, 0.042], [0.125, 0.028, 0.102, 0.028, 0.028], [0.14, 0.004, 0.098, 0.004, 0.004],
+  ], (p, up) => down.clone().lerp(back, smooth(0.6, 0.95, up)), { sub: 2, ring: 10 });
+  const beak = loft([[0.13, 0.016, 0.094, 0.01, 0.008], [0.155, 0.012, 0.091, 0.005, 0.004], [0.17, 0.002, 0.09, 0.001, 0.001]], () => bill, { sub: 2, ring: 8 });
+  const nape = dot(0.034, 0, 0.078, 0.062, down, 1, 1.1, 1.1); // le cou, trapu
+  const eye = C('#050505');
+  return { body: merge([hull, nape, head, beak, dot(0.0055, 0.037, 0.116, 0.1, eye), dot(0.0055, -0.037, 0.116, 0.1, eye)]) };
+}
+
 // ---------------------------------------------------------------- Nage
 const KINDS = {
-  drake: { make: () => duck(true), cruise: 0.34, flee: 1.5, turn: 1.8, size: 0.7, scare: 5, scale: 1.12, sound: 'duck' },
-  hen: { make: () => duck(false), cruise: 0.36, flee: 1.5, turn: 2.0, size: 0.65, scare: 5, scale: 1.05, sound: 'duck' },
-  swan: { make: swan, cruise: 0.3, flee: 1.2, turn: 0.9, size: 1.7, scare: 6.5, scale: 1.08, sound: 'swan' },
+  drake: { make: () => duck(true), cruise: 0.34, flee: 1.5, turn: 1.8, size: 0.7, scare: 4.2, scale: 1.3, sound: 'duck' },
+  hen: { make: () => duck(false), cruise: 0.36, flee: 1.5, turn: 2.0, size: 0.65, scare: 4.2, scale: 1.22, sound: 'duck' },
+  swan: { make: swan, cruise: 0.3, flee: 1.2, turn: 0.9, size: 1.7, scare: 5.5, scale: 1.16, sound: 'swan' },
+  duckling: { make: () => chick({ down: C('#f2cc45'), back: C('#6e4c1e'), bill: C('#b5652a') }), cruise: 0.4, flee: 1.6, turn: 4, size: 0.3, scare: 3.4, scale: 1.25, chick: true },
+  cygnet: { make: () => chick({ down: C('#a39c90'), back: C('#6e675c'), bill: C('#2c2a28') }), cruise: 0.36, flee: 1.3, turn: 3, size: 0.42, scare: 4, scale: 1.5, chick: true },
 };
-const FLOCK = [ // variété, angle autour du lac (degrés), recul depuis la berge (m)
-  ['drake', 90, 9], ['hen', 88, 10], ['drake', 128, 7], ['hen', 131, 8], ['drake', 200, 9], ['hen', 330, 8], ['drake', 20, 11],
-  ['swan', 108, 17], ['swan', 118, 20], ['swan', 285, 12],
+// variété, angle autour du lac (degrés), recul depuis la berge (m) ; follow : rang de celui qu'il suit ; visit : reste près du joueur
+const young = (kind, first, n) => Array.from({ length: n }, (_, i) => [kind, 0, 0, { follow: first + i }]);
+export const FLOCK = [
+  ['drake', 96, 9, { visit: true }], ['hen', 95, 10, { follow: 0 }], ['drake', 128, 7], ['hen', 131, 8, { follow: 2 }], ['drake', 200, 9], ['hen', 330, 8], ['drake', 20, 11],
+  ['swan', 84, 16], ['swan', 80, 19, { follow: 7 }], ['swan', 285, 12],
+  ['hen', 122, 9, { visit: true }], ...young('duckling', 10, 5),
+  ['swan', 88, 12, { visit: true }], ...young('cygnet', 16, 3),
 ];
 
 export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
   const group = new THREE.Group(); group.name = 'lake-birds';
   const { LAKE, WATER_Y } = geo;
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0, side: THREE.DoubleSide });
+  // plumage mat : éclairage de Lambert (le PBR coûtait des images face au lac), avec le même léger voile gris que le ponton
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  material.onBeforeCompile = (shader) => { shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = diffuseColor.rgb * 1.03 + vec3(0.008, 0.009, 0.012);'); };
   const bounds = new THREE.Sphere(new THREE.Vector3(LAKE.x, WATER_Y, LAKE.z), LAKE.r + 8);
   const kinds = {};
   for (const [name, k] of Object.entries(KINDS)) {
     const n = FLOCK.filter((f) => f[0] === name).length, model = k.make();
-    const meshes = [model.body, model.head].map((g) => {
+    const meshes = [model.body, model.head].filter(Boolean).map((g) => {
       const m = new THREE.InstancedMesh(g, material, n); m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      m.castShadow = true; m.boundingSphere = bounds; group.add(m); return m;
+      // pas d'ombre portée : l'eau n'en reçoit pas, les redessiner dans la carte d'ombre ne se voyait nulle part
+      m.boundingSphere = bounds; group.add(m); return m;
     });
     kinds[name] = { ...k, meshes, pivot: model.pivot, n: 0 };
   }
-  const birds = FLOCK.map(([name, deg, back]) => {
+  const birds = FLOCK.map(([name, deg, back, opts = {}]) => {
     const a = (deg * Math.PI) / 180, r = geo.shoreR(a) - back, k = kinds[name];
     return {
       name, k, index: k.n++, x: LAKE.x + Math.cos(a) * r, z: LAKE.z + Math.sin(a) * r, yaw: rnd() * 6.28, speed: 0, tx: 0, tz: 0, retarget: 0,
-      phase: rnd() * 6.28, head: 0, headT: 0, dip: 0, dipT: 4 + rnd() * 10, call: rnd() * 20, scared: false, mate: null,
+      phase: rnd() * 6.28, head: 0, headT: 0, dip: 0, dipT: 4 + rnd() * 10, call: k.sound ? rnd() * 20 : Infinity, scared: false, mate: null, visit: !!opts.visit, follow: opts.follow,
     };
   });
-  for (let i = 1; i < birds.length; i++) if (birds[i].name === 'hen' && birds[i - 1].name === 'drake') birds[i].mate = birds[i - 1];
-  if (birds.length > 8) birds[8].mate = birds[7];
+  for (const b of birds) {
+    if (b.follow === undefined) continue;
+    b.mate = birds[b.follow];
+    if (b.k.chick) { b.yaw = b.mate.yaw; b.x = b.mate.x - Math.sin(b.yaw) * 0.55; b.z = b.mate.z - Math.cos(b.yaw) * 0.55; } // en file derrière
+  }
 
+  const pierEnd = pierPoint(geo, PIER.len + 1, 0);
+  let player = null; // la barque, quand elle est occupée
+  const fine = (x, z) => geo.depth(x, z) > 0.7 && pierNearest(geo.pier, x, z).d > PIER.half + 2;
   function target(b) {
+    // ceux qui restent près du joueur : devant la barque à quelques mètres, ou autour du bout du ponton
+    if (b.visit) for (let i = 0; i < 12; i++) {
+      const a = player ? player.yaw + (rnd() - 0.5) * 2.6 : rnd() * 6.28, d = player ? 5.5 + rnd() * 4.5 : 3 + rnd() * 7;
+      const from = player || pierEnd, x = from.x + Math.sin(a) * d, z = from.z + Math.cos(a) * d;
+      if (fine(x, z)) { b.tx = x; b.tz = z; return; }
+    }
     for (let i = 0; i < 12; i++) {
       const x = b.x + (rnd() - 0.5) * 22, z = b.z + (rnd() - 0.5) * 22;
-      if (geo.depth(x, z) > 0.7 && pierNearest(geo.pier, x, z).d > PIER.half + 2) { b.tx = x; b.tz = z; return; }
+      if (fine(x, z)) { b.tx = x; b.tz = z; return; }
     }
     b.tx = LAKE.x + (rnd() - 0.5) * 20; b.tz = LAKE.z + (rnd() - 0.5) * 20;
   }
@@ -187,18 +224,30 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
 
   // boat : { x, z } ou null ; wave : hauteur de vague (x, z) ; hooks : { call(bird), wake(bird) }
   function update(dt, time, boat, wave, hooks = {}) {
+    player = boat;
     for (const b of birds) {
       const k = b.k;
-      if ((b.retarget -= dt) <= 0 || Math.hypot(b.tx - b.x, b.tz - b.z) < 1) { target(b); b.retarget = 6 + rnd() * 12; }
+      if (b.visit && boat && Math.hypot(b.tx - boat.x, b.tz - boat.z) > 14) b.retarget = 0; // la barque est partie : on la rejoint
+      if ((b.retarget -= dt) <= 0 || Math.hypot(b.tx - b.x, b.tz - b.z) < 1) { target(b); b.retarget = b.visit ? 3 + rnd() * 6 : 6 + rnd() * 12; }
       let tx = b.tx, tz = b.tz, want = k.cruise * (0.35 + 0.65 * smooth(-0.3, 0.8, Math.sin(time * 0.21 + b.phase * 3)));
-      if (b.mate) { // la femelle suit son compagnon
-        tx = b.mate.x - Math.sin(b.mate.yaw) * k.size * 1.6; tz = b.mate.z - Math.cos(b.mate.yaw) * k.size * 1.6;
-        want = Math.min(k.cruise * 1.7, Math.hypot(tx - b.x, tz - b.z) * 0.35);
+      if (b.visit && boat && Math.hypot(boat.x - b.x, boat.z - b.z) > 13) want = k.cruise * 2.2;
+      if (b.mate) { // la femelle suit son compagnon, les petits se suivent en file
+        const gap = k.chick ? 0.52 : k.size * 1.6;
+        tx = b.mate.x - Math.sin(b.mate.yaw) * gap; tz = b.mate.z - Math.cos(b.mate.yaw) * gap;
+        const d = Math.hypot(tx - b.x, tz - b.z);
+        want = k.chick ? Math.min(k.flee, d * 1.4) : Math.min(k.cruise * 1.7, d * 0.35);
+      }
+      // de l'autre côté du ponton : on en fait le tour par le bout
+      const here = pierCoords(geo, b.x, b.z), there = pierCoords(geo, tx, tz);
+      if (here.side * there.side < 0 && here.s < PIER.len + 2 && there.s < PIER.len + 2) {
+        const round = pierPoint(geo, PIER.len + 3.5, Math.sign(here.side) * 0.5);
+        tx = round.x; tz = round.z;
+        if (Math.hypot(tx - b.x, tz - b.z) < 1.6) { const over = pierPoint(geo, PIER.len + 3.5, -Math.sign(here.side) * 2.5); tx = over.x; tz = over.z; }
       }
       let dx = tx - b.x, dz = tz - b.z; const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
       for (const o of birds) {
-        if (o === b) continue;
-        const ox = b.x - o.x, oz = b.z - o.z, d = Math.hypot(ox, oz), min = (k.size + o.k.size) * 0.75;
+        if (o === b || (o.k.chick && !k.chick)) continue; // un adulte ne s'écarte pas pour un petit
+        const ox = b.x - o.x, oz = b.z - o.z, d = Math.hypot(ox, oz), min = (k.size + o.k.size) * (k.chick ? 0.45 : 0.75);
         if (d < min && d > 1e-3) { const w = (1 - d / min) * 2.5; dx += (ox / d) * w; dz += (oz / d) * w; want = Math.max(want, k.cruise); }
       }
       const pn = pierNearest(geo.pier, b.x, b.z), clear = PIER.half + k.size;
@@ -226,10 +275,10 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
       if (geo.depth(b.x, b.z) < 0.28) { const cx = LAKE.x - b.x, cz = LAKE.z - b.z, l = Math.hypot(cx, cz) || 1; b.x += (cx / l) * dt * 1.2; b.z += (cz / l) * dt * 1.2; }
       const p2 = pierNearest(geo.pier, b.x, b.z); if (p2.d < PIER.half + 0.3) { b.x = b.x + p2.nx * (PIER.half + 0.3 - p2.d); b.z += p2.nz * (PIER.half + 0.3 - p2.d); }
 
-      if (scared && !b.scared && b.call < 6) { hooks.call?.(b); b.call = 8 + rnd() * 6; }
+      if (k.sound && scared && !b.scared && b.call < 6) { hooks.call?.(b); b.call = 8 + rnd() * 6; }
       b.scared = scared;
       if ((b.call -= dt) <= 0) { b.call = 14 + rnd() * 30; hooks.call?.(b); }
-      if (b.speed > 0.25 && (b.wake = (b.wake || 0) + dt * b.speed) > 0.45) { b.wake = 0; hooks.wake?.(b); }
+      if (!k.chick && b.speed > 0.25 && (b.wake = (b.wake || 0) + dt * b.speed) > 0.45) { b.wake = 0; hooks.wake?.(b); }
       // tête : regarde autour ; de temps en temps le bec va à l'eau
       if ((b.headT -= dt) <= 0) { b.headT = 1.5 + rnd() * 4; b.headGoal = (rnd() - 0.5) * 1.3; }
       b.head += ((scared || b.speed > 0.6 ? 0 : b.headGoal || 0) - b.head) * (1 - Math.exp(-2.5 * dt));
@@ -242,6 +291,7 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
       e.set(reduced ? 0 : Math.sin(time * 1.3 + b.phase) * 0.012 + peck * 0.12, b.yaw, reduced ? 0 : Math.sin(time * 1.6 + b.phase * 2) * 0.02, 'YXZ');
       m.compose(p, q.setFromEuler(e), s.setScalar(k.scale));
       k.meshes[0].setMatrixAt(b.index, m);
+      if (!k.meshes[1]) continue;
       qh.setFromEuler(e.set(peck, b.head * (1 - Math.min(1, peck)), 0, 'YXZ'));
       mh.compose(k.pivot, qh, one);
       k.meshes[1].setMatrixAt(b.index, mh.premultiply(m));
@@ -253,7 +303,7 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
     let n = 0;
     for (const b of birds) {
       if (Math.hypot(b.x - x, b.z - z) > radius) continue;
-      b.alarm = 2.5 + rnd() * 1.5; b.ax = x; b.az = z; b.call = Math.min(b.call, rnd() * 1.2); n++;
+      b.alarm = 2.5 + rnd() * 1.5; b.ax = x; b.az = z; if (b.k.sound) b.call = Math.min(b.call, rnd() * 1.2); n++;
     }
     return n;
   }

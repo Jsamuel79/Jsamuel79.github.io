@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { HALF, R_OPEN, R_WALL, height, heightV6, fbm, vnoise, gradient, biome, trail, pathDistance, cleared, jumpZone, setTerrainGrid } from './terrain.js';
 import { colliders } from './collide.js';
+import { makeSandTexture } from './features/desert-sand.js';
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 function rng(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
@@ -92,11 +93,12 @@ function groundMaterial(tex) {
   // pour la prairie, grisait le sable orangé. Le sable seul est réchauffé, et ses pentes sont éclaircies face au soleil, assombries
   // et refroidies à l'opposé : les dunes se lisent comme sous une lumière rasante. Les ombres portées restent (on module la teinte).
   mat.userData.sand = { value: new THREE.Vector4(1, 0, 0, 0) };
+  const sandTex = makeSandTexture(tex.dirt.anisotropy); // rides et grain du désert (calculés, aucun fichier)
   mat.onBeforeCompile = (sh) => {
-    sh.uniforms.tGrass = { value: tex.grass }; sh.uniforms.tDirt = { value: tex.dirt }; sh.uniforms.tRock = { value: tex.rock }; sh.uniforms.uSand = mat.userData.sand;
+    sh.uniforms.tSand = { value: sandTex }; sh.uniforms.tGrass = { value: tex.grass }; sh.uniforms.tDirt = { value: tex.dirt }; sh.uniforms.tRock = { value: tex.rock }; sh.uniforms.uSand = mat.userData.sand;
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aMix; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMix = aMix; vWp = position; vNw = normal;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock; uniform vec4 uSand; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock, tSand; uniform vec4 uSand; varying vec4 vMix; varying vec3 vWp; varying vec3 vNw;')
       .replace('#include <map_fragment>', /* glsl */ `
         float farK = smoothstep(14.0, 80.0, length(vViewPosition));
         vec3 cgF = texture2D(tGrass, vWp.xz * 0.023 + 0.3).rgb;
@@ -111,20 +113,28 @@ function groundMaterial(tex) {
         vec2 dNx = dWx.xz * 0.21, dNy = dWy.xz * 0.21, dFx = dWx.xz * 0.031, dFy = dWy.xz * 0.031, dRx = dWx.xz * 0.09, dRy = dWy.xz * 0.09;
         vec2 dXx = dWx.zy * 0.09, dXy = dWy.zy * 0.09, dZx = dWx.xy * 0.09, dZy = dWy.xy * 0.09;
         vec3 gcol = cg;
-        if (vMix.x > 0.02 || vMix.y > 0.02) {
+        // sous le sable plein, la terre ne se voit plus : elle n'est pas lue, et les rides ne coûtent rien de plus
+        if (vMix.x > 0.02 && vMix.y < 0.98) {
           vec3 cdN = textureGrad(tDirt, uvN, dNx, dNy).rgb, cdF = textureGrad(tDirt, uvF, dFx, dFy).rgb;
           vec3 cd = mix(cdN, cdF, 0.25 + 0.55 * farK);
-          float grain = dot(cdN, vec3(0.6)), wave = 0.5 + 0.5 * sin(vWp.x * 2.3 + vWp.z * 0.7 + cdF.r * 5.0);
-          vec3 cs = vec3(0.50, 0.31, 0.145) * (0.72 + 0.5 * grain) * (0.9 + 0.12 * wave * (1.0 - farK));
+          // la terre apparaît d'abord dans les creux de la texture d'herbe : lisière irrégulière
+          float wd = smoothstep(0.35, 0.65, vMix.x + (0.5 - dot(cg, vec3(0.6))) * 0.9) * smoothstep(0.02, 0.1, vMix.x);
+          gcol = mix(gcol, cd * mix(vec3(1.05, 0.98, 0.9), vec3(0.6, 0.6, 0.6), vMix.w), wd); // sur les versants : éboulis gris
+        }
+        if (vMix.y > 0.02) {
+          // rides en travers du vent (7 m par motif) ; le même motif, bien plus grand, donne les taches et fait varier leur force
+          mat2 wind = mat2(0.137, -0.04, 0.04, 0.137);
+          vec2 dSx = wind * dWx.xz, dSy = wind * dWy.xz;
+          vec2 uvS = wind * vWp.xz;
+          vec3 sN = textureGrad(tSand, uvS, dSx, dSy).rgb, sF = textureGrad(tSand, uvS * 0.137 + 0.31, dSx * 0.137, dSy * 0.137).rgb;
+          float rip = (sN.r - 0.5) * (0.25 + 1.1 * sF.b);
+          vec3 cs = vec3(0.535, 0.305, 0.128) * (0.9 + 0.4 * rip + 0.2 * (sN.g - 0.5) * (1.0 - farK) + 0.22 * (sF.b - 0.5));
           if (uSand.z > 0.0) {
             float rake = dot(normalize(vNw).xz, uSand.xy); // > 0 : pente tournée vers le soleil
             vec3 lit = vec3(1.58, 1.09, 0.7) * (1.0 + clamp(rake * 3.4, -0.27, 0.7)); lit = mix(lit, lit * vec3(0.9, 0.96, 1.12), smoothstep(0.0, -0.12, rake));
             cs *= mix(vec3(1.0), lit, uSand.z);
           }
-          // la terre apparaît d'abord dans les creux de la texture d'herbe : lisière irrégulière
-          float wd = smoothstep(0.35, 0.65, vMix.x + (0.5 - dot(cg, vec3(0.6))) * 0.9) * smoothstep(0.02, 0.1, vMix.x);
-          gcol = mix(gcol, cd * mix(vec3(1.05, 0.98, 0.9), vec3(0.6, 0.6, 0.6), vMix.w), wd); // sur les versants : éboulis gris
-          gcol = mix(gcol, cs, smoothstep(0.2, 0.8, vMix.y + (grain - 0.5) * 0.3) * smoothstep(0.02, 0.1, vMix.y));
+          gcol = mix(gcol, cs, smoothstep(0.2, 0.8, vMix.y + (sF.b - 0.5) * 0.5 + (sN.g - 0.5) * 0.15) * smoothstep(0.02, 0.1, vMix.y));
         }
         if (vMix.z > 0.02) {
           // roche projetée selon la face (les parois ne sont plus striées par l'étirement de la texture)
@@ -489,7 +499,10 @@ export class Forest {
       const px = t.x - cam.x, pz = t.z - cam.z, u = l2 > 0.01 ? Math.min(0.8, Math.max(0, (px * bx + pz * bz) / l2)) : 0;
       const d = Math.hypot(px - bx * u, pz - bz * u), r = (2.6 - 1.25 * u) * t.s + 1.2 - u;
       const dc = Math.min(Math.hypot(px, pz) - 2.8, d), trunk = dc < 0.7 ? 1 : dc > 1.4 ? 0 : (1.4 - dc) / 0.7; // tronc : à moins de 4 m de la caméra, ou dans l'axe même de la visée
-      const want = (d < r ? 1 : d > r + 0.8 ? 0 : 1 - (d - r) / 0.8) + trunk, mem = this.hidden.get(t.im);
+      const leaves = d < r ? 1 : d > r + 0.8 ? 0 : 1 - (d - r) / 0.8;
+      // un tronc nu près de l'objectif dresse un poteau noir en plein écran : il s'efface aussi, sauf s'il est assez près de la voiture pour être heurté
+      const pole = leaves >= 1 && Math.hypot(px, pz) < 9 && (!car || Math.hypot(t.x - car.x, t.z - car.z) > 3.5) ? 1 : 0;
+      const want = leaves + Math.max(trunk, pole), mem = this.hidden.get(t.im);
       let v = mem[t.i]; v += (want - v) * k; if (Math.abs(want - v) < 0.02) v = want; mem[t.i] = v;
       if (h[n] !== v) { h[n] = v; dirty = true; }
     });
@@ -543,14 +556,16 @@ export function makeMountains() {
     }
     const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('aT', new THREE.Float32BufferAttribute(A, 1)); geo.setIndex(I);
     const mat = new THREE.ShaderMaterial({ uniforms: { ...uniforms, uK: { value: haze } }, side: THREE.DoubleSide, depthWrite: false, fog: false,
-      vertexShader: 'attribute float aT; varying float vT; varying float vY; void main() { vT = aT; vY = position.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      // z = w, comme le ciel : toujours derrière tout le décor (la jupe du sol les dépasse), et calculées là seulement où elles se voient
+      vertexShader: 'attribute float aT; varying float vT; varying float vY; void main() { vT = aT; vY = position.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w; }',
       fragmentShader: `uniform vec3 uHaze, uLight; uniform float uK; varying float vT; varying float vY;
         void main() { vec3 rock = mix(vec3(0.10, 0.15, 0.11), vec3(0.20, 0.21, 0.20), smoothstep(60.0, 240.0, vY)) * uLight;
           gl_FragColor = vec4(mix(rock, uHaze, clamp(uK + (1.0 - vT) * 0.22, 0.0, 1.0)), 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }` });
-    const mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false; mesh.renderOrder = -900 + li * -1; group.add(mesh);
+    // après le ciel (renderOrder 1000, voir main.js), le plus lointain d'abord
+    const mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false; mesh.renderOrder = 1002 - li; group.add(mesh);
   });
   group.userData.uniforms = uniforms;
   return group;

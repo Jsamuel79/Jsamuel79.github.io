@@ -65,6 +65,9 @@ const headL = [new THREE.SpotLight(0xfff0d0, 0, 130, 0.46, 0.7, 1.3), new THREE.
 headL.forEach((l) => { scene.add(l, l.target); });
 
 const sky = new Sky(); scene.add(sky.mesh);
+// Ciel dessiné après le décor opaque, et seulement là où il se voit (il est au fond : z = w). Dessiné en premier, il était
+// calculé sur tout l'écran avant d'être recouvert (environ 1 ms par image en 1080p). Les montagnes passent après lui (world.js).
+sky.material.depthTest = true; sky.mesh.renderOrder = 1000;
 const pmrem = new THREE.PMREMGenerator(renderer);
 let envTarget = null, envTimer = 1e9;
 function updateEnv() {
@@ -108,7 +111,8 @@ async function load() {
   carFile.catch(() => {}); // l'échec est traité à l'attente, plus bas
   await step(0.15, () => { heightTex = makeHeightTexture(); });
   groundTex = await textures;
-  await step(0.4, () => { terrain = makeTerrain(tierIndex === 2 ? 160 : 220, groundTex); scene.add(terrain); mountains = makeMountains(); scene.add(mountains); });
+  // sol dessiné après les autres opaques : ce que cachent la voiture, la cabane ou l'herbe n'est pas calculé
+  await step(0.4, () => { terrain = makeTerrain(tierIndex === 2 ? 160 : 220, groundTex); terrain.traverse((o) => { o.renderOrder = 1; }); scene.add(terrain); mountains = makeMountains(); scene.add(mountains); });
   await step(0.55, () => { forest = new Forest({ renderer, count: TIERS[0].trees, hillCount: TIERS[0].hill, hillSteps: [TIERS[2].hill, TIERS[1].hill, TIERS[0].hill], nearMax: TIERS[0].near, a2c: renderer.getContextAttributes().antialias, anisotropy: Math.min(4, renderer.capabilities.getMaxAnisotropy()) }); scene.add(forest.group); rocks = makeRocks(90, (p) => carFile.catch(() => {}).then(() => gltfLoader.loadAsync(ASSETS + p))); scene.add(rocks); }); // après la voiture, qui bloque le jeu
   await step(0.7, () => { grass = makeGrass(TIERS[0].grass, heightTex, groundTex); scene.add(grass); });
   const carModel = await carFile;

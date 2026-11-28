@@ -13,35 +13,49 @@ const MAX_VOICES = 16; // bruits brefs simultanés
 const NAME_GAP = 0.05; // délai minimal entre deux fois le même nom (s)
 
 // Nom public -> fichiers (variantes tirées au sort) et niveau dans le mélange. « swan » et « reel » : synthèse.
-const SOUNDS = {
-  crash_light: { files: ['crash_light_1', 'crash_light_2'], level: 0.7 },
-  crash_heavy: { files: ['crash_heavy'], level: 0.9 },
-  glass: { files: ['glass_1', 'glass_2'], level: 0.55 },
+// « trim » rattrape l'écart de niveau d'un fichier avec ses voisins. Réglé aux mesures (dBA, rendu hors ligne) :
+// choc lourd en tête, puis klaxon, puis les autres bruitages à quelques dB les uns des autres.
+export const SOUNDS = {
+  crash_light: { files: ['crash_light_1', 'crash_light_2'], level: 0.8, trim: [1.5, 1] },
+  crash_heavy: { files: ['crash_heavy'], level: 1.35 },
+  glass: { files: ['glass_1', 'glass_2'], level: 0.55, trim: [1, 1.8] },
   metal_fall: { files: ['metal_fall_1', 'metal_fall_2'], level: 0.55 },
-  prop_hit: { files: ['prop_hit_1', 'prop_hit_2'], level: 0.6 },
+  prop_hit: { files: ['prop_hit_1', 'prop_hit_2'], level: 1 },
   splash: { files: ['splash_1', 'splash_2'], level: 0.7 },
   paddle: { files: ['paddle_1', 'paddle_2'], level: 0.85 },
   cast: { files: ['cast'], level: 0.5 },
   reel: { synth: 'reel', level: 0.35, hold: 0.2 }, // relançable seulement dans les 0,2 dernières secondes
   bite: { files: ['bite'], level: 0.6 },
   catch: { files: ['catch'], level: 0.7 },
-  duck: { files: ['duck_1', 'duck_2'], level: 0.45 },
-  swan: { synth: 'swan', level: 0.45 },
+  duck: { files: ['duck_1', 'duck_2'], level: 0.3 },
+  swan: { synth: 'swan', level: 0.3 },
   bird: { files: ['bird_1', 'bird_2', 'bird_3'], level: 0.3 },
-  animal: { files: ['animal_1', 'animal_2'], level: 0.4 },
-  horn: { synth: 'horn', level: 0.45, hold: 0.1 },
+  animal: { files: ['animal_1', 'animal_2'], level: 0.4, trim: [1, 0.65] },
+  horn: { synth: 'horn', level: 0.55, hold: 0.1 },
 };
-// Ambiances : fichier et niveau à 1.
-const AMBIENCES = {
+// Ambiances : fichier et niveau à 1. En retrait : sous le moteur au ralenti.
+export const AMBIENCES = {
   lake: { file: 'amb_lake', level: 0.55 },
-  desert_wind: { file: 'amb_desert_wind', level: 0.3 },
-  forest: { file: 'amb_forest', level: 0.55 },
+  desert_wind: { file: 'amb_desert_wind', level: 0.16 },
+  forest: { file: 'amb_forest', level: 0.42 },
 };
 const has = (table, name) => Object.prototype.hasOwnProperty.call(table, name);
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const num = (x) => (Number.isFinite(x) ? x : 0);
 const unit = (x) => clamp(num(x), 0, 1);
+
+// Dosage du moteur selon le régime (0..1) et la charge (0..1). Au ralenti l'énergie est surtout sous 120 Hz, que les
+// petits haut-parleurs ne rendent pas : on y remonte les harmoniques vers 430 Hz et le souffle haché à l'allumage,
+// qui disparaissent quand le régime monte (pas de bourdonnement aigu).
+export function engineMix(rpm, load) {
+  const low = clamp(1 - (rpm - 0.12) / 0.5, 0, 1) * (1 - 0.6 * load);
+  return {
+    gain: 0.14 + 0.025 * rpm + 0.065 * load,
+    presence: 9 * low, // dB
+    breath: 0.12 + 0.5 * load * (0.35 + rpm) + 0.1 * rpm + 0.3 * low,
+  };
+}
 
 // ---------------------------------------------------------------- Matière sonore (calculée une fois)
 function random(seed) {
@@ -265,7 +279,8 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
 
   // --- moteur : deux timbres (en charge, lâché) à la même fréquence, saturation douce, résonances d'échappement
   const engine = gain(0, master);
-  const lowpass = filter('lowpass', 800, 0.6, engine);
+  const presence = filter('peaking', 430, 0.8, engine); // gain réglé par engineMix
+  const lowpass = filter('lowpass', 800, 0.6, presence);
   const body2 = filter('peaking', 380, 1.1, lowpass, 3);
   const body1 = filter('peaking', 115, 1.3, body2, 5);
   const rumbleCut = filter('highpass', 32, 0.7, body1);
@@ -380,18 +395,20 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
     to(wobbleDepth.gain, 0.05 + 0.13 * (1 - load) * (1 - 0.6 * rpm), 0.15);
     to(lowpass.frequency, 700 + 1500 * rpm + 1900 * load * (0.4 + 0.6 * rpm), 0.06);
     to(breathBand.frequency, 320 + 1100 * rpm, 0.06);
-    to(breath.gain, 0.12 + 0.5 * load * (0.35 + rpm) + 0.1 * rpm, 0.05);
-    to(engine.gain, (0.13 + 0.09 * rpm + 0.11 * load) * (shifting ? 0.65 : 1), 0.035);
+    const mix = engineMix(rpm, load);
+    to(presence.gain, mix.presence, 0.1);
+    to(breath.gain, mix.breath, 0.05);
+    to(engine.gain, mix.gain * (shifting ? 0.65 : 1), 0.035);
 
     const move = Math.min(1, speed / 28), contact = grounded ? 0.04 : 0.025;
-    to(roll.gain, grounded * 0.34 * move ** 0.8, contact);
+    to(roll.gain, grounded * 0.28 * move ** 0.8, contact);
     to(rollTone.frequency, 260 + 22 * speed, 0.1);
     to(rollSource.playbackRate, 0.8 + 0.5 * move, 0.1);
     to(pebbles.gain, grounded * (0.11 * move + 0.16 * slip * Math.min(1, speed / 8)), contact);
     to(pebbleSource.playbackRate, 0.45 + Math.min(1.3, speed / 22), 0.08);
 
     const air = Math.min(1, speed / 45);
-    to(wind.gain, 0.012 + 0.42 * air * air, 0.2);
+    to(wind.gain, 0.012 + 0.32 * air * air, 0.2);
     to(windBand.frequency, 260 + 17 * speed, 0.2);
 
     const sliding = grounded * slip ** 1.3 * Math.min(1, speed / 6 + 0.4 * throttle);
@@ -399,7 +416,7 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
     to(scrapeBand.frequency, 850 + 14 * speed + 250 * slip, 0.08);
     to(squealBand.frequency, 640 + 7 * speed, 0.1);
 
-    to(night.gain, 0.075 * dark * dark * (1 - 0.65 * move), 0.8);
+    to(night.gain, 0.12 * dark * dark * (1 - 0.65 * move), 0.8);
 
     const impact = unit(state.impact);
     if (impact > 0.03 && ctx.currentTime - lastImpact >= IMPACT_GAP) { lastImpact = ctx.currentTime; thump(impact); }
@@ -444,12 +461,13 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
     if (level <= 0 || voices.size >= MAX_VOICES || t - (lastStart.get(name) ?? -1) < NAME_GAP) return false;
     if (sound.hold !== undefined) for (const v of voices.values()) if (v.name === name && v.end - t > sound.hold) return false;
 
-    let buffer;
+    let buffer, trim = 1;
     if (sound.synth) buffer = sound.synth === 'swan' ? swanBuffer() : sound.synth === 'horn' ? hornBuffer() : reelBuffer();
     else {
       let i = Math.floor(Math.random() * sound.files.length);
       if (sound.files.length > 1 && i === lastVariant.get(name)) i = (i + 1) % sound.files.length;
       lastVariant.set(name, i);
+      trim = sound.trim?.[i] ?? 1;
       buffer = buffers.get(sound.files[i]);
       if (!buffer) { fetchSound(sound.files[i]); return false; } // pas encore là : on ne joue pas en retard
     }
@@ -458,7 +476,7 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
     source.buffer = buffer;
     const speed = clamp(Number.isFinite(rate) ? rate : 1, 0.25, 4) * (0.96 + 0.08 * Math.random());
     source.playbackRate.value = speed;
-    const chain = [source, gain(level)];
+    const chain = [source, gain(level * trim)];
     if (ctx.createStereoPanner) {
       const panner = ctx.createStereoPanner();
       panner.pan.value = clamp(num(pan), -1, 1);
@@ -523,21 +541,26 @@ export function setupAudio() {
     }
   }
 
+  // volume général : toujours par un fondu, jamais par un saut
+  function fade(value, tc) {
+    const level = scape.master.gain;
+    level.cancelScheduledValues(ctx.currentTime);
+    level.setTargetAtTime(value, ctx.currentTime, tc);
+  }
+
   function toggle() {
     if (broken) return;
     if (!on && !ctx) { create(); if (broken) return; }
     on = !on;
     button?.setAttribute('aria-pressed', String(on));
     clearTimeout(timer);
-    const level = scape.master.gain;
-    level.cancelScheduledValues(ctx.currentTime);
     if (on) {
       held = false; wake();
-      level.setTargetAtTime(1, ctx.currentTime, 0.12);
+      fade(1, 0.12);
       scape.preload();
       wanted.forEach((value, name) => scape.ambience(name, value));
     } else {
-      level.setTargetAtTime(0, ctx.currentTime, 0.025);
+      fade(0, 0.025);
       timer = setTimeout(sleep, 200); // après le fondu, pour couper sans clic
     }
   }
@@ -567,7 +590,10 @@ export function setupAudio() {
       wanted.set(name, unit(level0to1));
       if (on) scape.ambience(name, level0to1);
     },
-    suspend() { held = true; if (ctx) sleep(); },
-    resume() { held = false; if (ctx && on) wake(); },
+    suspend() { held = true; if (ctx) { clearTimeout(timer); fade(0, 0.015); timer = setTimeout(sleep, 120); } },
+    resume() {
+      held = false;
+      if (ctx && on) { clearTimeout(timer); wake(); fade(1, 0.12); }
+    },
   };
 }

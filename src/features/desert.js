@@ -1,9 +1,14 @@
 // Désert : cactus, rochers, arbres carquois et broussailles instanciés sur les dunes (les gros arrêtent la voiture),
 // traces de pneus qui restent un moment sur le sable, grains projetés, sable au vent et son du vent selon la distance.
+// Lieux à découvrir (desert-places.js) : arche et mesa de grès, oasis, puits et ruine, peintures, coffre, barque,
+// boules d'herbe sèche. Teinte des dunes : desert-sand.js. Tests : node --test src/features/desert*.test.js
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { KINDS, layoutDesert, rng } from './desert-layout.js';
 import { Tracks, Grains, makeWindSand } from './desert-fx.js';
+import { clearSites } from './desert-sites.js';
+import { paintDunes } from './desert-sand.js';
+import { makePlaces } from './desert-places.js';
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
@@ -48,7 +53,7 @@ async function build(ctx, group) {
   const { terrain, colliders } = ctx;
   // on évite les obstacles déjà posés par le monde (rochers)
   const blocked = (x, z, room) => { let hit = false; colliders.query(x, z, (c) => { if (Math.hypot(x - c.x, z - c.z) < c.r + room * 0.6) hit = true; }); return hit; };
-  const layout = layoutDesert(terrain, blocked);
+  const layout = clearSites(layoutDesert(terrain, blocked)); // les lieux à découvrir sont dégagés après le tirage : le reste ne bouge pas
   const gltfs = await Promise.all(KINDS.map((k) => ctx.loadGLTF(`models/${k.file}.glb`).catch((e) => { console.warn('desert model', k.file, e); return null; })));
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), qy = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0), n = new THREE.Vector3(), color = new THREE.Color(), r = rng(31);
@@ -92,11 +97,16 @@ export default {
     const { scene, terrain } = ctx;
     const group = new THREE.Group(); group.name = 'desert';
     const sets = await build(ctx, group);
-    const groundY = makeGroundY(scene.getObjectByName('terrain'), terrain.height, terrain.HALF);
+    const ground = scene.getObjectByName('terrain');
+    paintDunes(ground?.geometry, terrain);
+    const groundY = makeGroundY(ground, terrain.height, terrain.HALF);
+    // makeGroundY ajoute 3 cm sans maillage en grille : sans importance pour poser le décor
+    const places = await makePlaces(ctx, groundY).catch((e) => { console.error('desert places', e); return null; });
     const tracks = new Tracks(groundY), grains = new Grains();
     const wind = ctx.heightTex ? makeWindSand(ctx.heightTex, terrain.HALF, terrain.DESERT) : null;
     scene.add(group, tracks.mesh, grains.points); if (wind) scene.add(wind);
-    const st = (state = { group, sets, tracks, grains, wind, surf: {}, dir: new THREE.Vector3(), soundT: 1, air: 0, small: true, tier: -1 });
+    if (places) scene.add(places.group);
+    const st = (state = { places, group, sets, tracks, grains, wind, surf: {}, dir: new THREE.Vector3(), soundT: 1, air: 0, small: true, tier: -1 });
     ctx.on('reset', () => { if (state === st) { st.tracks.lift(0); st.tracks.lift(1); } });
   },
 
@@ -121,7 +131,7 @@ export default {
     st.air = car.grounded ? 0 : st.air + dt; // un bref décollement sur une bosse ne coupe pas la trace
     for (let w = 0; w < 2; w++) {
       const side = w === 0 ? 0.81 : -0.81, x = car.x + fz * side - fx * 1.32, z = car.z - fx * side - fz * 1.32;
-      if (st.air > 0.12 || speed < 0.4 || terrain.surface(x, z, st.surf).type !== 'sand') { st.tracks.lift(w); continue; }
+      if (st.air > 0.12 || speed < 0.4 || terrain.surface(x, z, st.surf).type !== 'sand' || st.places?.wet(x, z)) { st.tracks.lift(w); continue; }
       if (!car.grounded) continue;
       onSand++;
       st.tracks.add(w, x, z, t, Math.min(1, 0.6 + car.slip * 0.1 + (car.braking ? 0.25 : 0)));
@@ -143,6 +153,7 @@ export default {
     st.tracks.update(t, env.fogDensity);
     st.grains.material.uniforms.uCol.value.setRGB(0.74, 0.5, 0.24).multiplyScalar(light);
     st.grains.update(t, scale);
+    st.places?.update(dt, ctx, scale);
 
     if (st.wind) {
       st.wind.visible = !ctx.reduced && dist < D.r + 30;
@@ -169,6 +180,7 @@ export default {
     for (const g of geos) g.dispose();
     for (const mat of mats) { for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap']) mat[key]?.dispose(); mat.dispose(); }
     ctx.scene.remove(st.group, st.tracks.mesh, st.grains.points);
+    st.places?.dispose();
     st.tracks.dispose(); st.grains.dispose();
     if (st.wind) { ctx.scene.remove(st.wind); st.wind.geometry.dispose(); st.wind.material.dispose(); }
     ctx.audio.ambience?.('desert_wind', 0);

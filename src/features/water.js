@@ -28,22 +28,29 @@ uniform float uTime, uAmp, uLevel, uFogD; uniform vec3 uZenith, uHorizon, uSunDi
 varying vec3 vWp; varying vec2 vGrad;
 float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+// même bruit avec sa pente exacte (x : valeur, yz : dérivées) : un seul calcul par couche au lieu de trois (différences finies)
+vec3 vnd(vec2 p) {
+  vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f), du = 6.0 * f * (1.0 - f);
+  float a = h21(i), b = h21(i + vec2(1, 0)), c = h21(i + vec2(0, 1)), k = a - b - c + h21(i + vec2(1, 1));
+  return vec3(a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y, du * (vec2(b - a, c - a) + k * u.yx));
+}
 void main() {
   vec3 V = normalize(cameraPosition - vWp); float dist = length(cameraPosition - vWp);
   // rides : deux bruits qui glissent en sens opposés, estompés au loin (évite le scintillement)
   float rip = (1.0 - smoothstep(25.0, 120.0, dist)) * uAmp;
-  vec2 q = vWp.xz * 1.6; float e = 0.12;
-  float n0 = vn(q + uTime * vec2(0.35, 0.2)) + vn(q * 2.3 - uTime * vec2(0.3, 0.42)) * 0.5;
-  float nx = vn(q + vec2(e, 0.0) + uTime * vec2(0.35, 0.2)) + vn((q + vec2(e, 0.0)) * 2.3 - uTime * vec2(0.3, 0.42)) * 0.5;
-  float nz = vn(q + vec2(0.0, e) + uTime * vec2(0.35, 0.2)) + vn((q + vec2(0.0, e)) * 2.3 - uTime * vec2(0.3, 0.42)) * 0.5;
-  vec3 N = normalize(vec3(-vGrad.x - (nx - n0) * 0.55 * rip, 1.0, -vGrad.y - (nz - n0) * 0.55 * rip));
+  vec2 q = vWp.xz * 1.6;
+  vec3 r1 = vnd(q + uTime * vec2(0.35, 0.2)), r2 = vnd(q * 2.3 - uTime * vec2(0.3, 0.42));
+  float n0 = r1.x + r2.x * 0.5;
+  vec2 slope = (r1.yz + r2.yz * (0.5 * 2.3)) * (0.12 * 0.55 * rip);
+  vec3 N = normalize(vec3(-vGrad.x - slope.x, 1.0, -vGrad.y - slope.y));
   float depth = max(uLevel - hsample(vWp.xz).r, 0.0);
   float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
   vec3 R = reflect(-V, N); R.y = abs(R.y);
   vec3 skyc = mix(uHorizon, uZenith, pow(R.y, 0.45));
   vec3 glint = uSunCol * (pow(max(dot(R, uSunDir), 0.0), 700.0) * 14.0 + pow(max(dot(R, uSunDir), 0.0), 40.0) * 0.25);
   vec3 body = mix(vec3(0.16, 0.26, 0.20), vec3(0.015, 0.07, 0.09), 1.0 - exp(-depth * 1.1)) * (uAmb + uSunCol * max(uSunDir.y, 0.0) * 0.6);
-  float foam = (1.0 - smoothstep(0.02, 0.16, depth)) * smoothstep(0.35, 0.75, vn(vWp.xz * 3.0 + uTime * 0.3) + 0.25 * sin(depth * 60.0 - uTime * 1.5));
+  // liseré d'écume : calculé seulement sur la frange peu profonde
+  float foam = depth < 0.16 ? (1.0 - smoothstep(0.02, 0.16, depth)) * smoothstep(0.35, 0.75, vn(vWp.xz * 3.0 + uTime * 0.3) + 0.25 * sin(depth * 60.0 - uTime * 1.5)) : 0.0;
   vec3 col = mix(body, skyc, fres) + glint;
   col += uNightGlow * (0.7 + fres + rip * (n0 - 0.75)); // la nuit seulement (nul le jour) : reflet pâle, ridé, pour que l'eau se lise
   col = mix(col, (uAmb + uSunCol * 0.5) * 0.9, foam * 0.7);

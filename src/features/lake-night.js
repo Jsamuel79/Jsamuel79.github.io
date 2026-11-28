@@ -52,7 +52,10 @@ export function makeNight() {
     const base = material.color.clone();
     if (material.map) material.emissiveMap = material.map;
     // couleurs par sommet (rameur, ponton) : l'émissif doit les suivre, sinon tout vire à l'orange uni
-    if (material.vertexColors) material.onBeforeCompile = (shader) => { shader.fragmentShader = shader.fragmentShader.replace('vec3 totalEmissiveRadiance = emissive;', 'vec3 totalEmissiveRadiance = emissive * vColor.rgb;'); };
+    if (material.vertexColors) {
+      const before = material.onBeforeCompile; // une retouche déjà posée (voile du ponton) reste appliquée
+      material.onBeforeCompile = (shader, renderer) => { before.call(material, shader, renderer); shader.fragmentShader = shader.fragmentShader.replace('vec3 totalEmissiveRadiance = emissive;', 'vec3 totalEmissiveRadiance = emissive * vColor.rgb;'); };
+    }
     material.needsUpdate = true;
     glowing.push({ material, base, strength });
   }

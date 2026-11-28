@@ -1,6 +1,7 @@
-// Lac : ponton et barque à rames (E pour embarquer / débarquer), pêche sans violence (F), canards, cygnes, nénuphars, roseaux.
-// Règles pures dans lake-logic.js ; le reste dans les autres lake-*.js (décor, oiseaux, canne, interface, rameur, sillage et flottaison,
-// nuit). Débarquer, d'où que ce soit, ramène barque et voiture au ponton avec un court fondu. Tests : node --test src/features/lake*.test.js
+// Lac : ponton et barque à rames (E pour embarquer / débarquer), pêche sans violence (F), canards, cygnes et leurs petits,
+// nappes de nénuphars, massettes et rochers, cabane de pêcheur, poissons sauteurs, libellules, grenouilles.
+// Règles pures dans lake-logic.js et lake-layout.js ; le reste dans les autres lake-*.js (décor, flore, cabane, petite faune,
+// oiseaux, canne, interface, rameur, sillage et flottaison, nuit). Débarquer, d'où que ce soit, ramène barque et voiture au ponton avec un court fondu. Tests : node --test src/features/lake*.test.js
 import * as THREE from 'three';
 import { waveHeight } from './water.js';
 import { makeGeography, makeBoat, resetBoat, stepBoat, canBoard, nearPier, parkingSpot, makeFade, makeFishing, shownLength, pierNearest, PIER, BOAT, STILL_SPEED, TIMES } from './lake-logic.js';
@@ -8,11 +9,17 @@ import { makeRower, SEAT } from './lake-rower.js';
 import { makeWake, makeWaterline, waterlineOutline } from './lake-wake.js';
 import { makeNight } from './lake-night.js';
 import { makeBirds } from './lake-birds.js';
-import { makePier, pierColliders, makeReeds, makePads, makeRipples } from './lake-scenery.js';
+import { makePier, pierColliders, makeReeds, makeRipples } from './lake-scenery.js';
+import { padLayout, shoreLayout, cabinSpot } from './lake-layout.js';
+import { makePads, makeShore, makeBoulders, mossySources } from './lake-flora.js';
+import { makeCabin } from './lake-cabin.js';
+import { matteMaterial } from './lake-build.js';
+import { makeLife } from './lake-life.js';
 import { makeTackle } from './lake-tackle.js';
 import { makeUI } from './lake-ui.js';
 
 const SEE = 200, LIVE = 125; // distances au centre du lac : au-delà, le lac est masqué / figé
+const FLORA = 125, CLOSE = 72; // nénuphars et rives, puis la petite vie : masqués au-delà (poissons, libellules, grenouilles)
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -184,11 +191,14 @@ function updateTrip(dt, ctx) {
 // ---------------------------------------------------------------- Pêche
 function aim() { // un point d'eau libre, de préférence devant et un peu à droite
   const { boat: b, geo } = S;
+  let covered = null; // à défaut d'eau libre, entre les nénuphars
   for (const dist of [6.4, 4.5, 3.2]) for (const off of [-0.32, 0.36, -0.75, 0.75, -1.5, 1.5, Math.PI]) {
     const a = b.yaw + off, x = b.x + Math.sin(a) * dist, z = b.z + Math.cos(a) * dist;
-    if (geo.depth(x, z) > 0.45 && pierNearest(geo.pier, x, z).d > PIER.half + 0.5) return { x, z, off };
+    if (geo.depth(x, z) <= 0.45 || pierNearest(geo.pier, x, z).d <= PIER.half + 0.5) continue;
+    if (S.pads.clear(x, z, 0.25)) return { x, z, off };
+    covered ||= { x, z, off };
   }
-  return null;
+  return covered;
 }
 function hideTackle() { const t = S.tackle; t.bobber.visible = false; t.line.visible = false; S.fish.group.visible = false; S.bobGlow.visible = false; }
 function handle(ctx, events) {
@@ -313,6 +323,22 @@ function followCamera(dt, ctx) {
   camera.lookAt(cam.look); camera.updateMatrixWorld();
 }
 
+// Remplace les matières PBR d'un modèle par des matières mates (lake-build.js), une par matière d'origine.
+function matte(root, veil, color) {
+  const done = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh || !o.material.isMeshStandardMaterial) return;
+    const old = o.material;
+    if (!done.has(old)) {
+      const m = matteMaterial(old, veil);
+      if (color) m.color.set(color);
+      done.set(old, m);
+      old.dispose();
+    }
+    o.material = done.get(old);
+  });
+}
+
 // Modèle de décor manquant : un maillage sans sommet, à la place du glTF.
 function placeholder() {
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([], 3)), scene = new THREE.Group();
@@ -326,17 +352,32 @@ export default {
   async init(ctx) {
     const geo = makeGeography(ctx.terrain), root = new THREE.Group(); root.name = 'lake';
     // Barque, rames et ponton sont indispensables (sans eux, le module est écarté) ; le reste du décor peut manquer.
-    const [hull, oar, pier, reeds, flower, leaf, fishGltf] = await Promise.all(
-      ['barque', 'rame', 'ponton', 'roseaux', 'nenuphar', 'nenuphar-feuille', 'poisson-1'].map((n, i) => {
+    const [hull, oar, pier, reeds, fishGltf] = await Promise.all(
+      ['barque', 'rame', 'ponton', 'roseaux', 'poisson-1'].map((n, i) => {
         const file = ctx.loadGLTF(`models/${n}.glb`);
         return i < 3 ? file : file.catch((e) => { console.warn('lake model', n, e); return placeholder(); });
       }),
     );
     const owned = [], keep = (x) => { owned.push(x); return x; };
-    reeds.scene.traverse((o) => { if (o.isMesh) o.material.color.set('#a9c27a'); });
-    const pierView = makePier(geo, pier), reedMesh = makeReeds(geo, reeds), pads = makePads(geo, flower, leaf), ripples = makeRipples(geo), birds = makeBirds(geo, { reduced: ctx.reduced });
+    // Ponton et roseaux sont mats : éclairage de Lambert, relief gardé (le PBR du glTF coûtait près d'une milliseconde par image en
+    // barque, où le ponton remplit l'écran). Son léger voile de reflets est rendu à la couleur : ponton gris, roseaux non criards.
+    matte(pier.scene, 'diffuseColor.rgb = diffuseColor.rgb * 1.07 + vec3(0.0095, 0.0115, 0.0140);');
+    matte(reeds.scene, 'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1))), 0.24);', '#94a876');
+    const pierView = makePier(geo, pier), reedMesh = makeReeds(geo, reeds), pads = makePads(geo, padLayout(geo)), ripples = makeRipples(geo), birds = makeBirds(geo, { reduced: ctx.reduced });
     const boatView = buildBoat(hull, oar, keep), tackle = makeTackle(), coarse = matchMedia('(pointer: coarse)').matches;
     const rower = makeRower(), wake = makeWake(geo), waterline = makeWaterline(geo, waterlineOutline(boatView.hullGeos, BOAT.draft)), night = makeNight();
+    const spot = cabinSpot(geo), banks = shoreLayout(geo, spot), shore = makeShore(banks), cabin = makeCabin(geo, spot, night);
+    const boulders = makeBoulders(banks.boulders);
+    shore.group.add(boulders.group); // masqués avec les rives
+    // ronds (et petit bruit) des poissons qui sautent et des grenouilles qui plongent
+    const life = makeLife(geo, pads, {
+      reduced: ctx.reduced,
+      splash: (x, z, size, down) => {
+        splash(ctx, x, z, size);
+        const d = Math.hypot(x - ctx.camera.position.x, z - ctx.camera.position.z);
+        if (down && d < 22) sound(ctx, 'splash', x, z, 0.22 * (1 - d / 22), 1.7);
+      },
+    });
     rower.group.visible = false;
     boatView.group.add(tackle.rod, rower.group);
     tackle.bobber.scale.setScalar(coarse ? 2.4 : 1.8); // plus gros que nature : il doit se lire à six mètres, même sur un téléphone
@@ -383,12 +424,16 @@ export default {
     const ropeGeo = keep(new THREE.BufferGeometry()); ropeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(14 * 3), 3));
     const rope = new THREE.Line(ropeGeo, keep(new THREE.LineBasicMaterial({ color: '#c9b68a' }))); rope.frustumCulled = false;
 
-    root.add(pierView, reedMesh, pads.group, ripples.mesh, wake.mesh, waterline.mesh, birds.group, boatView.group, tackle.bobber, tackle.line, rope, fish.group, pierLantern, pierPool, pierWater, boatPool, bobGlow);
+    root.add(pierView, reedMesh, pads.group, shore.group, cabin.group, life.group, ripples.mesh, wake.mesh, waterline.mesh, birds.group, boatView.group, tackle.bobber, tackle.line, rope, fish.group, pierLantern, pierPool, pierWater, boatPool, bobGlow);
     ctx.scene.add(root);
     for (const [x, z, r] of pierColliders(geo)) ctx.colliders.add(x, z, r, 'dock', -1);
+    // cabane et gros rochers de rive : obstacles pour la voiture, avec leur hauteur (un saut passe au-dessus)
+    const solids = [...spot.circles, ...banks.boulders];
+    for (const o of solids) ctx.colliders.add(o.x, o.z, o.r, 'lake-solid', -1, o.h);
 
     S = {
       geo, root, pierView, reedMesh, pads, ripples, birds, boatView, tackle, fish, rope, owned, coarse,
+      shore, boulders, mossy: false, cabin, life, solids, tier: -1, view: new THREE.Vector3(),
       rower, wake, waterline, night, boatPool, bobGlow, trip: null,
       beam: 1, headlights: ctx.scene.children.filter((o) => o.isSpotLight && o.color.getHex() === 0xfff0d0), // créés par main.js
       boat: makeBoat(geo.mooring), aboard: false, still: true,
@@ -424,6 +469,11 @@ export default {
     const level = clamp(1 - (far - LAKE.r) / 55, 0, 1);
     if (Math.abs(level - S.ambience) > 0.02 || (level === 0 && S.ambience !== 0)) { S.ambience = level; ctx.audio.ambience?.('lake', level); }
     S.root.visible = Math.min(far, near) < SEE;
+    if (!S.mossy) S.mossy = S.boulders.adopt(mossySources(ctx.scene.getObjectByName('rocks'))); // arrivent après le démarrage
+    const span = Math.min(far, near);
+    S.pads.group.visible = S.shore.group.visible = span < FLORA;
+    S.life.group.visible = span < FLORA;
+    if (S.tier !== ctx.tierIndex) { S.tier = ctx.tierIndex; for (const part of [S.pads, S.shore, S.life]) part.setLevel(S.tier); }
     ui.update(dt);
     if (!S.aboard) {
       ui.board(!S.trip && S.root.visible && canBoard(ctx.car, geo) ? 'Board' : null);
@@ -471,6 +521,14 @@ export default {
     });
     S.pads.update(dt, b, wave, !ctx.reduced);
     const day = ctx.sky.daylight;
+    ctx.camera.getWorldDirection(S.view);
+    // le joueur au bord de l'eau (ou sur l'eau) : les poissons sautent devant lui, depuis la barque ou le bout du ponton
+    const by = S.aboard ? b : Math.hypot(ctx.car.x - geo.pier.x, ctx.car.z - geo.pier.z) < 22 ? { x: geo.pier.x + geo.pier.dx * PIER.len, z: geo.pier.z + geo.pier.dz * PIER.len } : null;
+    S.life.update(dt, {
+      focus: by, view: S.view, boat: boatNear && S.aboard ? b : null, wave, time: ctx.env.time, close: span < CLOSE,
+      daylight: day, nightness: ctx.sky.nightness,
+    });
+    S.cabin.update(ctx.sky.nightness);
     S.ripples.color.copy(ctx.sky.horizon).lerp(_white, 0.45 * day).multiplyScalar(0.5 + 0.6 * day).addScalar(0.04);
     S.ripples.update(dt, wave);
     S.wake.color.copy(S.ripples.color); S.waterline.color.setScalar(0.12 + 0.8 * day);
@@ -492,15 +550,18 @@ export default {
     ctx.audio.ambience?.('lake', 0);
     ctx.scene.remove(S.root);
     for (const [x, z] of pierColliders(S.geo)) ctx.colliders.query(x, z, (c) => { if (c.kind === 'dock') c.r = -2; }); // rayon neutre : plus de collision
+    for (const o of S.solids) ctx.colliders.query(o.x, o.z, (c) => { if (c.kind === 'lake-solid') c.r = -2; });
     const gone = new Set();
+    S.boulders.dispose(); // d'abord : géométries et textures des rochers sont celles du monde, à ne pas libérer
     S.root.traverse((o) => {
       if (o.geometry) gone.add(o.geometry);
-      for (const m of [].concat(o.material || [])) { gone.add(m); if (m.map) gone.add(m.map); }
+      for (const m of [].concat(o.material || [])) { gone.add(m); if (m.map) gone.add(m.map); if (m.normalMap) gone.add(m.normalMap); }
     });
     for (const x of gone) x.dispose();
     for (const x of S.owned) x.dispose();
     S.birds.dispose(); S.pads.dispose(); S.ripples.dispose(); S.tackle.dispose(); S.ui.dispose();
     S.rower.dispose(); S.wake.dispose(); S.waterline.dispose(); S.night.dispose();
+    S.shore.dispose(); S.cabin.dispose(); S.life.dispose();
     S = null;
   },
 };
