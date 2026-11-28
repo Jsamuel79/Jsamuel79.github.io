@@ -1,6 +1,7 @@
 // Son en WebAudio. Synthétisés : moteur quatre cylindres, roulement sur herbe et terre, vent, glisse, chocs sourds,
 // grillons la nuit, cygne, moulinet, klaxon. Enregistrés (CC0, voir assets/PROVENANCE.md) : bruitages et ambiances, chargés seulement
-// après activation du son. Coupé par défaut ; l'AudioContext n'est créé qu'au premier geste qui l'active.
+// après activation du son. Activé au premier geste sur la page (aucun navigateur n'accepte de son avant) ; le bouton et M
+// le coupent, choix retenu pour la visite. Le mode silencieux de l'iPhone n'est pas contourné.
 // Les nœuds continus sont créés une fois (au plus une source par ambiance) ; les bruits brefs créent des nœuds qui
 // s'arrêtent et se débranchent d'eux-mêmes.
 
@@ -548,10 +549,18 @@ export function setupAudio() {
     level.setTargetAtTime(value, ctx.currentTime, tc);
   }
 
+  // choix du joueur, gardé le temps de la visite (le stockage peut être interdit)
+  const KEY = 'sound';
+  const stored = () => { try { return sessionStorage.getItem(KEY); } catch { return null; } };
+  const store = (value) => { try { sessionStorage.setItem(KEY, value); } catch { /* le choix vaut alors jusqu'au rechargement */ } };
+  let auto = stored() !== 'off';
+
   function toggle() {
     if (broken) return;
+    auto = false;
     if (!on && !ctx) { create(); if (broken) return; }
     on = !on;
+    store(on ? 'on' : 'off');
     button?.setAttribute('aria-pressed', String(on));
     clearTimeout(timer);
     if (on) {
@@ -570,6 +579,14 @@ export function setupAudio() {
     button.addEventListener('mousedown', (e) => e.preventDefault()); // un clic ne prend pas le focus : le clavier reste à la voiture
     button.addEventListener('click', toggle);
   }
+  // Premier geste : seuls ces événements ouvrent le son dans tous les navigateurs (au doigt, au relâché seulement).
+  // Le bouton et M sont laissés à leur propre effet, sinon ils couperaient ce qui vient de s'ouvrir.
+  function first(e) {
+    if (!auto || e.target?.closest?.('#sound')) return;
+    if (e.type === 'keydown' && (e.ctrlKey || e.metaKey || e.altKey || e.key === 'Escape' || e.key === 'm' || e.key === 'M')) return;
+    toggle();
+  }
+  for (const type of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(type, first);
   addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
     if (e.key === 'm' || e.key === 'M') toggle();

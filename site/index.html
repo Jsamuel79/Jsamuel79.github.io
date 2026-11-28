@@ -41,9 +41,11 @@
     #hint { bottom: calc(var(--bottom) + 64px); }
   }
 
-  #sound { position: fixed; right: var(--right); top: var(--top); z-index: 1; width: 44px; height: 44px; padding: 0; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); background: var(--glass); touch-action: manipulation; transition: background-color .15s, color .15s; }
+  #sound { position: fixed; right: var(--right); top: var(--top); z-index: 1; min-width: 48px; height: 48px; padding: 0; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 24px; border: 1px solid var(--line); background: var(--glass); touch-action: manipulation; transition: background-color .15s, color .15s; }
   #sound[aria-pressed="true"] { background: rgba(244,244,242,.92); border-color: transparent; color: var(--ink); }
-  #sound[aria-pressed="false"] .on, #sound[aria-pressed="true"] .off { display: none; }
+  #sound[aria-pressed="false"] { padding: 0 16px 0 14px; background: rgba(11,13,18,.72); border-color: rgba(244,244,242,.75); }
+  #sound[aria-pressed="false"] .on, #sound[aria-pressed="true"] .off, #sound[aria-pressed="true"] span { display: none; }
+  @media (max-width: 359px) { #sound[aria-pressed="false"] { padding: 0; } #sound span { display: none; } }
   svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
   #sound[hidden] ~ #hint .needs-sound { display: none; }
@@ -110,6 +112,7 @@
     <path class="off" d="M16 9.5l5 5M21 9.5l-5 5"/>
     <path class="on" d="M15.5 9.2a4 4 0 0 1 0 5.6M18.2 6.6a7.6 7.6 0 0 1 0 10.8"/>
   </svg>
+  <span>Sound off</span>
 </button>
 <div class="hud" id="speedbox"><span id="speed">0</span><small>km/h</small><div id="bar-wrap"><div id="bar-speed"></div></div></div>
 <div class="hud" id="hint">
