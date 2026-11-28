@@ -1,8 +1,10 @@
 // Animaux des prairies : vaches et chevaux (squelettes CC0 animés, peau lisse de outils/faune-blender.py), cerfs, renards et lapins (outils/petits-blender.py), oiseaux.
-// Ils broutent, marchent, s'arrêtent et s'écartent de la voiture, qui ne les atteint jamais (voir animals-brain.js).
+// Ils broutent, marchent, s'arrêtent et s'écartent de la voiture (voir animals-brain.js). Renversés, ils éclatent façon dessin
+// animé (ctx.pop, pop.js) et reviennent 20 à 38 s plus tard dans leur coin, loin de la voiture (pop-logic.js).
 import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { createAnimal, stepAnimal, keepClear, scare } from './animals-brain.js';
+import { createAnimal, stepAnimal, gapTo, makeRoom, scare } from './animals-brain.js';
+import { RETRY, PATIENCE, fastEnough, over, respawnDelay, respawnSpot } from './pop-logic.js';
 import { COATS, coatIndex, sizeFor, useFar } from './animals-coats.js';
 import { SMALL_SPECIES, prepareSmall, disposeSmall, makeSmallAnimal } from './animals-models.js';
 import { makeBirds } from './animals-birds.js';
@@ -106,6 +108,20 @@ function smallActor(kind, prepared, seed, size) {
   return { root, meshes: [c.root], pose: c.pose, detail };
 }
 
+// L'animal disparaît : plus d'image, d'ombre, de son ni de contact jusqu'à son retour.
+export function vanish(o, rand) { o.gone = respawnDelay(rand); o.tries = 0; o.holder.visible = false; }
+
+// Compte à rebours d'un animal disparu ; vrai quand il vient de revenir. ok / seen : voir respawnSpot.
+export function comeBack(o, dt, car, ok, seen, rand) {
+  if ((o.gone -= dt) > 0) return false;
+  const a = o.a, spot = comeBack.spot;
+  if (!respawnSpot(a.homeX, a.homeZ, car, ok, seen, rand, o.tries < PATIENCE, spot)) { o.gone = RETRY; o.tries++; return false; }
+  a.x = spot.x; a.z = spot.z; a.yaw = rand() * Math.PI * 2; a.speed = 0; a.state = 'graze'; a.timer = 2 + rand() * 5; a.fleeT = 0; a.horn = a.startled = false;
+  o.gone = 0; o.idleDt = 0; o.poseDt = 1; o.graze = 1; o.pitch = 0;
+  return true;
+}
+comeBack.spot = { x: 0, z: 0 };
+
 let state = null;
 
 export default {
@@ -146,18 +162,28 @@ export default {
         group.add(holder);
         const a = createAnimal(kind, x, z, rand);
         // n°2 et suivants de chaque troupeau : un sur deux disparaît en qualité basse
-        list.push({ a, actor, holder, extra: n % 2 === 1, idleDt: 0, poseDt: 0, graze: a.state === 'graze' ? 1 : 0, pitch: 0, on: true });
+        list.push({ a, actor, holder, extra: n % 2 === 1, idleDt: 0, poseDt: 0, graze: a.state === 'graze' ? 1 : 0, pitch: 0, on: true, gone: 0, tries: 0 });
       }
     }
     const birds = makeBirds(FLOCKS, terrain.height);
     scene.add(group, birds.mesh);
     state = { group, list, birds, world, gltfs, coats, small, frustum: new THREE.Frustum(), proj: new THREE.Matrix4(), sphere: new THREE.Sphere(new THREE.Vector3(), 2.2), right: new THREE.Vector3(), soundT: 0, callT: 6, birdT: 3, quiet: 0 };
     const st = state;
+    const slope = { x: 0, z: 0 };
+    st.ok = (x, z) => {
+      terrain.gradient(x, z, slope);
+      return world.free(x, z, 1.4) && Math.hypot(slope.x, slope.z) < 0.4 && !list.some((o) => !o.gone && Math.hypot(o.a.x - x, o.a.z - z) < 2.6);
+    };
+    st.seen = (x, z) => {
+      if (Math.hypot(x - ctx.camera.position.x, z - ctx.camera.position.z) > 150) return false;
+      st.sphere.center.set(x, terrain.height(x, z) + 0.8, z);
+      return st.frustum.intersectsSphere(st.sphere);
+    };
     ctx.on('horn', ({ x, z }) => { // klaxon : ils s'écartent, et le plus proche se fait entendre
       if (state !== st) return;
       let nearest = null, best = 40;
       for (const o of st.list) {
-        if (!o.on || !scare(o.a, x, z, Math.random)) continue;
+        if (!o.on || o.gone || !scare(o.a, x, z, Math.random)) continue;
         const d = Math.hypot(o.a.x - x, o.a.z - z);
         if (d < best && VOICE[o.a.species]) { best = d; nearest = o.a; }
       }
@@ -178,7 +204,9 @@ export default {
     for (let i = 0; i < list.length; i++) {
       const o = list[i], a = o.a;
       o.on = !(o.extra && ctx.tierIndex === 2);
-      if (!o.on) { o.holder.visible = false; continue; }
+      if (!o.on) o.holder.visible = false;
+      if (o.gone) { comeBack(o, dt, car, st.ok, st.seen, Math.random); continue; }
+      if (!o.on) continue;
       const far = Math.abs(a.x - car.x) + Math.abs(a.z - car.z) > 140 && Math.abs(a.x - camera.position.x) + Math.abs(a.z - camera.position.z) > 160;
       o.idleDt += dt;
       if (far && o.idleDt < 0.25) continue;
@@ -188,21 +216,28 @@ export default {
     }
     // 2) ils ne se montent pas dessus
     for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      if (list[i].gone || list[j].gone) continue;
       const a = list[i].a, b = list[j].a, dx = b.x - a.x, dz = b.z - a.z, min = a.spec.radius + b.spec.radius + (a.spec.half + b.spec.half) * 0.55;
       if (dx > min || dx < -min || dz > min || dz < -min) continue;
       const d = Math.hypot(dx, dz);
       if (d < min && d > 1e-4) { const k = ((min - d) / d) * 0.5 * Math.min(1, dt * 6); a.x -= dx * k; a.z -= dz * k; b.x += dx * k; b.z += dz * k; }
     }
-    // 3) la voiture ne les atteint pas (toujours en dernier)
+    // 3) contact avec la voiture (toujours en dernier) : assez vite, il éclate ; sinon il est poussé de côté
     for (let i = 0; i < list.length; i++) {
       const o = list[i], a = o.a;
-      if (!o.on || Math.abs(a.x - car.x) > 30 || Math.abs(a.z - car.z) > 30) continue;
-      keepClear(a, car, !car.grounded && car.y - terrain.height(a.x, a.z) > 2.2);
+      if (!o.on || o.gone || Math.abs(a.x - car.x) > 8 || Math.abs(a.z - car.z) > 8) continue;
+      const ground = terrain.height(a.x, a.z);
+      if (over(car, ground)) continue;
+      if (ctx.pop && fastEnough(car)) {
+        if (gapTo(a, car) >= 0) continue;
+        ctx.pop(a.species, a.x, ground + a.spec.radius, a.z);
+        vanish(o, Math.random);
+      } else makeRoom(a, car);
     }
     // 4) affichage et animation, seulement dans le champ
     for (let i = 0; i < list.length; i++) {
       const o = list[i], a = o.a;
-      if (!o.on) continue;
+      if (!o.on || o.gone) continue;
       o.poseDt += dt;
       o.graze += ((a.state === 'graze' && a.speed < 0.05 ? 1 : 0) - o.graze) * Math.min(1, dt * (a.state === 'flee' ? 9 : 1.8));
       const dCam = Math.hypot(a.x - camera.position.x, a.z - camera.position.z), dCar = Math.hypot(a.x - car.x, a.z - car.z);
@@ -231,8 +266,8 @@ export default {
     if ((st.callT -= dt) <= 0) {
       st.callT = 8 + Math.random() * 12;
       for (let i = 0, k = Math.floor(Math.random() * list.length); i < list.length; i++) {
-        const a = list[(i + k) % list.length].a;
-        if (VOICE[a.species] && Math.hypot(a.x - car.x, a.z - car.z) < 45) { call(ctx, st, a, 0.5); break; }
+        const o = list[(i + k) % list.length], a = o.a;
+        if (!o.gone && VOICE[a.species] && Math.hypot(a.x - car.x, a.z - car.z) < 45) { call(ctx, st, a, 0.5); break; }
       }
     }
     if ((st.birdT -= dt) <= 0) {

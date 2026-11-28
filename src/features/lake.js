@@ -9,6 +9,7 @@ import { makeRower, SEAT } from './lake-rower.js';
 import { makeWake, makeWaterline, waterlineOutline } from './lake-wake.js';
 import { makeNight } from './lake-night.js';
 import { makeBirds } from './lake-birds.js';
+import { fastEnough, over } from './pop-logic.js';
 import { makePier, pierColliders, makeReeds, makeRipples } from './lake-scenery.js';
 import { padLayout, shoreLayout, cabinSpot, cabinBlocks } from './lake-layout.js';
 import { rockLift, liftCamera } from './desert-sites.js';
@@ -466,6 +467,14 @@ export default {
       else if (e.code === 'KeyF') pressFish(ctx);
     };
     addEventListener('keydown', S.onKey);
+    const sight = new THREE.Frustum(), proj = new THREE.Matrix4(), ball = new THREE.Sphere(new THREE.Vector3(), 1);
+    S.clearForBird = (x, z, patient) => {
+      if (Math.hypot(x - ctx.car.x, z - ctx.car.z) < 28) return false;
+      if (!patient) return true;
+      sight.setFromProjectionMatrix(proj.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse));
+      ball.center.set(x, geo.WATER_Y + 0.3, z);
+      return !sight.intersectsSphere(ball);
+    };
     ctx.on('horn', ({ x, z }) => { S?.birds.startle(x, z, 45); }); // klaxon : canards et cygnes s'éloignent
     ctx.on('reset', () => { // R : à terre, barque au ponton
       if (!S) return;
@@ -492,6 +501,7 @@ export default {
     S.life.group.visible = span < FLORA;
     if (S.tier !== ctx.tierIndex) { S.tier = ctx.tierIndex; for (const part of [S.pads, S.shore, S.life]) part.setLevel(S.tier); }
     ui.update(dt);
+    S.birds.revive(dt, S.clearForBird); // avant le gel au loin : les disparus reviennent même quand on est parti
     if (!S.aboard) {
       ui.board(!S.trip && S.root.visible && canBoard(ctx.car, geo) ? 'Board' : null);
       if (!S.root.visible || far > LIVE) return;
@@ -532,6 +542,11 @@ export default {
     S.wake.update(dt, stern, wave);
     S.waterline.update(b, wave);
     const boatNear = Math.hypot(b.x - LAKE.x, b.z - LAKE.z) < LAKE.r + 4;
+    // la voiture dans les hauts-fonds : l'oiseau touché éclate
+    if (!S.aboard && ctx.pop && fastEnough(ctx.car) && !over(ctx.car, WATER_Y)) {
+      const hit = S.birds.hit(ctx.car);
+      if (hit) ctx.pop(hit.name, hit.x, WATER_Y + 0.25, hit.z);
+    }
     S.birds.update(dt, time, boatNear && S.aboard ? b : null, wave, {
       call: (bird) => { const d = Math.hypot(bird.x - ctx.camera.position.x, bird.z - ctx.camera.position.z); if (d < 40) sound(ctx, bird.k.sound, bird.x, bird.z, clamp(1 - d / 40, 0.1, 1), bird.name === 'hen' ? 1.08 : 1); },
       wake: (bird) => { const big = bird.name === 'swan' ? 1.8 : 1; S.ripples.add(bird.x - Math.sin(bird.yaw) * 0.25 * big, bird.z - Math.cos(bird.yaw) * 0.25 * big, 0.08 * big, 0.45 * big, 1.5, clamp(bird.speed, 0.15, 0.6) * 0.5, 0, 1.4, bird.yaw); },

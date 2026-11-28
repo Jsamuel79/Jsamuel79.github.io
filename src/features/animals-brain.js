@@ -1,23 +1,20 @@
 // Comportement des animaux : brouter, marcher, s'arrêter, fuir la voiture. Pur (ni three ni DOM), testé par node --test.
-// Règle absolue : la voiture ne les atteint jamais. Trois protections, dans l'ordre :
-//   1. ils anticipent la trajectoire et s'écartent sur le côté (bond si c'est juste) ;
-//   2. si la voiture est sur le point d'arriver quand même, elle est freinée en douceur (keepClear) ;
-//   3. en dernier recours l'animal est déplacé hors de la zone de la voiture.
+// La voiture peut les atteindre : ils s'écartent au petit trot (dodge), assez lentement pour être rattrapés. Au contact, ils
+// éclatent façon dessin animé (pop.js) ; voiture presque à l'arrêt, ils sont seulement poussés de côté (makeRoom).
 
-// walk / run : m/s ; half / radius : encombrement (segment le long du corps + rayon) ; alert : distance d'alerte (m)
+// walk / run : m/s ; dodge : m/s devant la voiture ; half / radius : encombrement (segment le long du corps + rayon) ; alert : distance d'alerte (m)
 export const SPECIES = {
-  cow: { walk: 0.9, run: 6.5, accel: 9, turn: 6, half: 0.95, radius: 0.45, alert: 12 },
-  horse: { walk: 1.5, run: 11, accel: 14, turn: 8, half: 1.05, radius: 0.45, alert: 17 },
-  deer: { walk: 1.1, run: 12.5, accel: 20, turn: 10, half: 0.6, radius: 0.28, alert: 28 },
-  fox: { walk: 1.0, run: 10, accel: 20, turn: 11, half: 0.45, radius: 0.18, alert: 19 },
-  rabbit: { walk: 0.7, run: 8.5, accel: 30, turn: 14, half: 0.15, radius: 0.16, alert: 13 },
+  cow: { walk: 0.9, run: 6.5, dodge: 2.2, accel: 9, turn: 6, half: 0.95, radius: 0.45, alert: 12 },
+  horse: { walk: 1.5, run: 11, dodge: 3.8, accel: 14, turn: 8, half: 1.05, radius: 0.45, alert: 17 },
+  deer: { walk: 1.1, run: 12.5, dodge: 4, accel: 20, turn: 10, half: 0.6, radius: 0.28, alert: 28 },
+  fox: { walk: 1.0, run: 10, dodge: 3.4, accel: 20, turn: 11, half: 0.45, radius: 0.18, alert: 19 },
+  rabbit: { walk: 0.7, run: 8.5, dodge: 3.8, accel: 30, turn: 14, half: 0.15, radius: 0.16, alert: 13 },
 };
 export const CAR = { half: 1.45, radius: 1.02 }; // segment avant-arrière + rayon
-const SOFT = 0.7, HARD = 0.4; // jeu (m) à partir duquel la voiture est freinée / l'animal déplacé
-const STOP_TIME = 0.16;
+const ROOM = 0.05; // jeu (m) gardé entre la voiture presque arrêtée et un animal
 
 export function createAnimal(species, x, z, rand) {
-  return { species, spec: SPECIES[species], x, z, homeX: x, homeZ: z, yaw: rand() * Math.PI * 2, speed: 0, state: 'graze', timer: 1 + rand() * 6, fleeT: 0, side: rand() < 0.5 ? -1 : 1, dirX: 0, dirZ: 1, aimT: 0, tx: x, tz: z, leap: false, startled: false };
+  return { species, spec: SPECIES[species], x, z, homeX: x, homeZ: z, yaw: rand() * Math.PI * 2, speed: 0, state: 'graze', timer: 1 + rand() * 6, fleeT: 0, side: rand() < 0.5 ? -1 : 1, dirX: 0, dirZ: 1, aimT: 0, tx: x, tz: z, horn: false, startled: false };
 }
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -38,7 +35,7 @@ export const HORN_RADIUS = 30; // m : portée du klaxon
 export function scare(a, x, z, rand) {
   const dx = a.x - x, dz = a.z - z;
   if (dx * dx + dz * dz > HORN_RADIUS * HORN_RADIUS) return false;
-  a.state = 'flee'; a.aimT = 0;
+  a.state = 'flee'; a.aimT = 0; a.horn = true;
   a.fleeT = Math.max(a.fleeT, 0.9 + rand() * 0.7);
   return true;
 }
@@ -54,16 +51,16 @@ export function stepAnimal(a, dt, car, world, rand) {
     lat = rx * -uz + rz * ux;
     if (along > -2.5) tca = Math.max(0, along) / v;
   }
-  const danger = tca < 2.3 && Math.abs(lat) < 5;
+  const danger = tca < 0.9 && Math.abs(lat) < 4; // réaction tardive : on peut les avoir
   const near = dist < s.alert * (v > 2.5 ? 1 : 0.4) || dist < 5.5;
   a.startled = false;
   if (danger || near) {
     if (a.state !== 'flee') { a.state = 'flee'; a.startled = true; a.aimT = 0; }
     a.fleeT = 1.8 + rand() * 1.5;
+    a.horn = false;
   }
 
   let target = 0;
-  a.leap = false;
   if (a.state === 'flee') {
     a.fleeT -= dt;
     if (a.fleeT <= 0) { a.state = 'idle'; a.timer = 1 + rand() * 2; }
@@ -72,12 +69,11 @@ export function stepAnimal(a, dt, car, world, rand) {
       let wx = rx / dist, wz = rz / dist;
       if (danger) {
         if (Math.abs(lat) > 0.4) a.side = lat > 0 ? 1 : -1;
-        wx = -uz * a.side + wx * 0.3; wz = ux * a.side + wz * 0.3;
+        wx = -uz * a.side * 0.6 + wx * 0.8; wz = ux * a.side * 0.6 + wz * 0.8; // en biais
       }
       a.aimT -= dt;
       if (a.aimT <= 0 || danger) { a.aimT = 0.12; steer(a, wx, wz, 2.2, world); }
-      a.leap = danger && tca < 0.9 && Math.abs(lat) < 3.2;
-      target = a.leap ? s.run * 1.5 : near || danger ? s.run : s.run * 0.6;
+      target = a.horn && !near && !danger ? s.run * 0.6 : s.dodge; // le klaxon les fait filer ; la voiture, trotter
     }
   } else {
     a.timer -= dt;
@@ -99,8 +95,7 @@ export function stepAnimal(a, dt, car, world, rand) {
   }
 
   const fleeing = a.state === 'flee';
-  if (a.leap) a.speed = Math.max(a.speed, target); // détente immédiate
-  else a.speed += Math.max(-s.accel * dt, Math.min(s.accel * dt, target - a.speed));
+  a.speed += Math.max(-s.accel * dt, Math.min(s.accel * dt, target - a.speed));
   if (a.speed > 0.01) {
     const want = Math.atan2(a.dirX, a.dirZ);
     a.yaw = wrap(a.yaw + wrap(want - a.yaw) * (1 - Math.exp(-s.turn * (fleeing ? 1.4 : 0.5) * dt)));
@@ -142,29 +137,13 @@ export function gapTo(a, car) {
   return C.d - CAR.radius - a.spec.radius;
 }
 
-// À appeler après le déplacement de la voiture et des animaux, avant le rendu. Modifie car.vx / car.vz si nécessaire.
-export function keepClear(a, car, airborne = false) {
-  // 1) freinage : l'animal est sur la route de la voiture
-  const v = Math.hypot(car.vx, car.vz);
-  if (v > 0.01 && !airborne) {
-    const ux = car.vx / v, uz = car.vz / v, rx = a.x - car.x, rz = a.z - car.z, along = rx * ux + rz * uz;
-    const hx = Math.sin(a.yaw), hz = Math.cos(a.yaw), L = a.spec.half;
-    const wide = Math.abs(hx * -uz + hz * ux) * L, long = Math.abs(hx * ux + hz * uz) * L; // encombrement vu de la route
-    const lat = Math.abs(rx * -uz + rz * ux);
-    if (along > 0 && lat < CAR.radius + a.spec.radius + wide + 0.25) {
-      const room = along - (CAR.half + CAR.radius) - long - a.spec.radius - SOFT, allowed = Math.max(0, room / STOP_TIME);
-      if (v > allowed) { const k = allowed / v; car.vx *= k; car.vz *= k; }
-    }
-  }
-  // 2) jamais de contact
-  const gap = gapTo(a, car);
-  if (gap >= HARD) return gap;
+// Voiture presque à l'arrêt contre un animal (ou revenue sur lui) : il est poussé de côté, la voiture n'est pas touchée.
+export function makeRoom(a, car) {
+  let gap = gapTo(a, car);
+  if (gap >= ROOM) return gap;
   let nx = C.qx - C.px, nz = C.qz - C.pz, d = Math.hypot(nx, nz);
   if (d < 0.05) { nx = Math.cos(car.yaw) * a.side; nz = -Math.sin(car.yaw) * a.side; d = 1; } // superposés : sortie par le côté
   nx /= d; nz /= d;
-  const vn = car.vx * nx + car.vz * nz;
-  if (vn > 0 && !airborne) { car.vx -= vn * nx; car.vz -= vn * nz; }
-  let now = gap;
-  for (let i = 0; i < 12 && now < HARD - 1e-3; i++) { a.x += nx * (HARD - now); a.z += nz * (HARD - now); now = gapTo(a, car); }
-  return now;
+  for (let i = 0; i < 12 && gap < ROOM - 1e-3; i++) { a.x += nx * (ROOM - gap); a.z += nz * (ROOM - gap); gap = gapTo(a, car); }
+  return gap;
 }

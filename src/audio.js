@@ -1,5 +1,5 @@
 // Son en WebAudio. Synthétisés : moteur quatre cylindres, roulement sur herbe et terre, vent, glisse, chocs sourds,
-// grillons la nuit, cygne, moulinet, klaxon. Enregistrés (CC0, voir assets/PROVENANCE.md) : bruitages et ambiances, chargés seulement
+// grillons la nuit, cygne, moulinet, klaxon, « pouf » des animaux. Enregistrés (CC0, voir assets/PROVENANCE.md) : bruitages et ambiances, chargés seulement
 // après activation du son. Activé au premier geste sur la page (aucun navigateur n'accepte de son avant) ; le bouton et M
 // le coupent, choix retenu pour la visite. Le mode silencieux de l'iPhone n'est pas contourné.
 // Les nœuds continus sont créés une fois (au plus une source par ambiance) ; les bruits brefs créent des nœuds qui
@@ -13,7 +13,7 @@ const SOUND_PATH = './assets/sounds/';
 const MAX_VOICES = 16; // bruits brefs simultanés
 const NAME_GAP = 0.05; // délai minimal entre deux fois le même nom (s)
 
-// Nom public -> fichiers (variantes tirées au sort) et niveau dans le mélange. « swan » et « reel » : synthèse.
+// Nom public -> fichiers (variantes tirées au sort) et niveau dans le mélange. « swan », « reel », « horn », « pouf » : synthèse.
 // « trim » rattrape l'écart de niveau d'un fichier avec ses voisins. Réglé aux mesures (dBA, rendu hors ligne) :
 // choc lourd en tête, puis klaxon, puis les autres bruitages à quelques dB les uns des autres.
 export const SOUNDS = {
@@ -33,6 +33,7 @@ export const SOUNDS = {
   bird: { files: ['bird_1', 'bird_2', 'bird_3'], level: 0.3 },
   animal: { files: ['animal_1', 'animal_2'], level: 0.4, trim: [1, 0.65] },
   horn: { synth: 'horn', level: 0.55, hold: 0.1 },
+  pouf: { synth: 'pouf', level: 0.5 },
 };
 // Ambiances : fichier et niveau à 1. En retrait : sous le moteur au ralenti.
 export const AMBIENCES = {
@@ -248,6 +249,25 @@ function makeSwan(ctx, rnd) {
   return buf;
 }
 
+// « Pouf » comique : un « plop » qui descend, une bouffée d'air, puis un petit « boïng » qui remonte.
+export function makePoufBuffer(ctx, rnd) {
+  const sr = ctx.sampleRate, n = Math.floor(0.5 * sr);
+  const buf = ctx.createBuffer(1, n, sr), out = buf.getChannelData(0);
+  let plop = 0, boing = 0, air = 0, peak = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    plop += (2 * Math.PI * (110 + 420 * Math.exp(-t * 28))) / sr;
+    const u = Math.max(0, t - 0.09);
+    boing += (2 * Math.PI * (260 + 520 * u + 40 * Math.sin(2 * Math.PI * 17 * u))) / sr;
+    air += (rnd() * 2 - 1 - air) * 0.18; // bruit adouci
+    const x = Math.sin(plop) * Math.exp(-t * 16) + air * 1.6 * Math.exp(-t * 11) + (u > 0 ? 0.28 * Math.sin(boing) * Math.min(1, u / 0.02) * Math.exp(-u * 8) : 0);
+    out[i] = x * Math.min(1, t / 0.004, (n - 1 - i) / (0.05 * sr));
+    peak = Math.max(peak, Math.abs(out[i]));
+  }
+  for (let i = 0; i < n; i++) out[i] *= 0.6 / (peak || 1);
+  return buf;
+}
+
 // ---------------------------------------------------------------- Paysage sonore
 // Construit le graphe sur un contexte donné (AudioContext, ou OfflineAudioContext pour les essais).
 export function createSoundscape(ctx, path = SOUND_PATH) {
@@ -449,7 +469,10 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
   const reelBuffer = () => (reelClicks ??= makeReel(ctx, random(11)));
   let horn = null;
   const hornBuffer = () => (horn ??= makeHornBuffer(ctx));
-  const preload = () => Promise.all(Object.values(SOUNDS).flatMap((s) => s.files ?? []).map(fetchSound));
+  let pouf = null;
+  const poufBuffer = () => (pouf ??= makePoufBuffer(ctx, random(23)));
+  const synths = { swan: swanBuffer, reel: reelBuffer, horn: hornBuffer, pouf: poufBuffer };
+  const preload = () => (poufBuffer(), Promise.all(Object.values(SOUNDS).flatMap((s) => s.files ?? []).map(fetchSound)));
 
   const effects = gain(1, master);
   const voices = new Map(); // source en cours -> { name, end }
@@ -463,7 +486,7 @@ export function createSoundscape(ctx, path = SOUND_PATH) {
     if (sound.hold !== undefined) for (const v of voices.values()) if (v.name === name && v.end - t > sound.hold) return false;
 
     let buffer, trim = 1;
-    if (sound.synth) buffer = sound.synth === 'swan' ? swanBuffer() : sound.synth === 'horn' ? hornBuffer() : reelBuffer();
+    if (sound.synth) buffer = synths[sound.synth]();
     else {
       let i = Math.floor(Math.random() * sound.files.length);
       if (sound.files.length > 1 && i === lastVariant.get(name)) i = (i + 1) % sound.files.length;

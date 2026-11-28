@@ -15,6 +15,7 @@
 //   terrain                                 { height(x,z), gradient(x,z,out), biome(x,z,out), surface(x,z,out), LAKE, DESERT, WATER_Y, HALF, R_OPEN }
 //   colliders                               grille de cercles : add(x, z, r, kind, index, h) rend le cercle, query(x, z, fn),
 //                                           remove(c) ; arbre abattable : add(...).tree = fellable(...) (felling-logic.js)
+//   pop(espèce, x, y, z)                    posé par pop.js : éclatement façon dessin animé (nuage, son, léger freinage)
 //   heightTex                               texture RG flottante (hauteur, densité d'herbe) pour les shaders (voir GLSL_HEIGHT dans world.js)
 //   sky                                     { sunDir (Vector3), sunColor, horizon, zenith (Color), daylight 0..1, nightness 0..1 }
 //   env                                     { hour (0..24), time (s simulées), fogColor (Color), fogDensity }
@@ -37,6 +38,7 @@ import view from './view.js';
 import horn from './horn.js';
 import damage from './damage.js';
 import felling from './felling.js';
+import pop from './pop.js';
 import lake from './lake.js';
 import desert from './desert.js';
 import animals from './animals.js';
@@ -46,7 +48,7 @@ import lean from './lean.js';
 
 // Les objets à bousculer viennent avant le lac et le désert : ils sont près du départ (et avant les animaux, qui les contournent).
 // Les repères suivent aussitôt (après props, pour le panneau renversable) : ils n'attendent ni le lac, ni le désert, ni les animaux.
-export const MODULES = [water, ford, view, horn, damage, felling, props, guide, lake, desert, animals, lean]; // lean en dernier : il allège ce que les autres ont posé
+export const MODULES = [water, ford, view, horn, damage, felling, pop, props, guide, lake, desert, animals, lean]; // lean en dernier : il allège ce que les autres ont posé
 const active = [];
 
 // Module arrivé après le démarrage : ses objets ne s'affichent qu'une fois compilés, et jamais avant sa première mise à jour.

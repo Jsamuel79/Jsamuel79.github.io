@@ -1,10 +1,13 @@
 // Lac : canards (colvert mâle et femelle) et cygnes modelés en code (sections lissées, cou en tube effilé),
 // instanciés (corps + tête-cou, deux appels de dessin par variété ; un seul pour les petits), et leur nage. Deux familles
 // (cane et canetons, cygne et cygneaux) et un couple restent près du joueur : autour du ponton, ou à distance de la barque.
+// La voiture qui charge dans les hauts-fonds les fait éclater (hit, pop.js) ; ils reviennent plus tard ailleurs (revive).
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { pierNearest, PIER } from './lake-logic.js';
 import { pierPoint, pierCoords } from './lake-layout.js';
+import { gapTo } from './animals-brain.js';
+import { RETRY, PATIENCE, respawnDelay } from './pop-logic.js';
 
 const C = (h) => new THREE.Color(h);
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -195,7 +198,7 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
     const a = (deg * Math.PI) / 180, r = geo.shoreR(a) - back, k = kinds[name];
     return {
       name, k, index: k.n++, x: LAKE.x + Math.cos(a) * r, z: LAKE.z + Math.sin(a) * r, yaw: rnd() * 6.28, speed: 0, tx: 0, tz: 0, retarget: 0,
-      phase: rnd() * 6.28, head: 0, headT: 0, dip: 0, dipT: 4 + rnd() * 10, call: k.sound ? rnd() * 20 : Infinity, scared: false, mate: null, visit: !!opts.visit, follow: opts.follow,
+      phase: rnd() * 6.28, head: 0, headT: 0, dip: 0, dipT: 4 + rnd() * 10, call: k.sound ? rnd() * 20 : Infinity, scared: false, gone: 0, tries: 0, mate: null, visit: !!opts.visit, follow: opts.follow,
     };
   });
   for (const b of birds) {
@@ -226,12 +229,13 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
   function update(dt, time, boat, wave, hooks = {}) {
     player = boat;
     for (const b of birds) {
+      if (b.gone) continue;
       const k = b.k;
       if (b.visit && boat && Math.hypot(b.tx - boat.x, b.tz - boat.z) > 14) b.retarget = 0; // la barque est partie : on la rejoint
       if ((b.retarget -= dt) <= 0 || Math.hypot(b.tx - b.x, b.tz - b.z) < 1) { target(b); b.retarget = b.visit ? 3 + rnd() * 6 : 6 + rnd() * 12; }
       let tx = b.tx, tz = b.tz, want = k.cruise * (0.35 + 0.65 * smooth(-0.3, 0.8, Math.sin(time * 0.21 + b.phase * 3)));
       if (b.visit && boat && Math.hypot(boat.x - b.x, boat.z - b.z) > 13) want = k.cruise * 2.2;
-      if (b.mate) { // la femelle suit son compagnon, les petits se suivent en file
+      if (b.mate && !b.mate.gone) { // la femelle suit son compagnon, les petits se suivent en file
         const gap = k.chick ? 0.52 : k.size * 1.6;
         tx = b.mate.x - Math.sin(b.mate.yaw) * gap; tz = b.mate.z - Math.cos(b.mate.yaw) * gap;
         const d = Math.hypot(tx - b.x, tz - b.z);
@@ -246,7 +250,7 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
       }
       let dx = tx - b.x, dz = tz - b.z; const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
       for (const o of birds) {
-        if (o === b || (o.k.chick && !k.chick)) continue; // un adulte ne s'écarte pas pour un petit
+        if (o === b || o.gone || (o.k.chick && !k.chick)) continue; // un adulte ne s'écarte pas pour un petit
         const ox = b.x - o.x, oz = b.z - o.z, d = Math.hypot(ox, oz), min = (k.size + o.k.size) * (k.chick ? 0.45 : 0.75);
         if (d < min && d > 1e-3) { const w = (1 - d / min) * 2.5; dx += (ox / d) * w; dz += (oz / d) * w; want = Math.max(want, k.cruise); }
       }
@@ -302,12 +306,41 @@ export function makeBirds(geo, { reduced = false, rnd = Math.random } = {}) {
   function startle(x, z, radius) {
     let n = 0;
     for (const b of birds) {
-      if (Math.hypot(b.x - x, b.z - z) > radius) continue;
+      if (b.gone || Math.hypot(b.x - x, b.z - z) > radius) continue;
       b.alarm = 2.5 + rnd() * 1.5; b.ax = x; b.az = z; if (b.k.sound) b.call = Math.min(b.call, rnd() * 1.2); n++;
     }
     return n;
   }
+  const probe = { x: 0, z: 0, yaw: 0, side: 1, spec: { half: 0, radius: 0 } }, nothing = new THREE.Matrix4().makeScale(0, 0, 0);
+  // Oiseau que la voiture touche : il disparaît (image, sons, nage) et il est rendu ; null s'il n'y en a pas.
+  function hit(car) {
+    for (let i = 0; i < birds.length; i++) {
+      const b = birds[i];
+      if (b.gone || Math.abs(b.x - car.x) > 6 || Math.abs(b.z - car.z) > 6) continue;
+      probe.x = b.x; probe.z = b.z; probe.spec.radius = b.k.size * 0.3;
+      if (gapTo(probe, car) >= 0) continue;
+      b.gone = respawnDelay(rnd); b.tries = 0; b.alarm = 0; b.scared = false;
+      for (const mesh of b.k.meshes) { mesh.setMatrixAt(b.index, nothing); mesh.instanceMatrix.needsUpdate = true; }
+      return b;
+    }
+    return null;
+  }
+  // Comptes à rebours des disparus. clear(x, z, patient) : l'endroit est loin de la voiture (et hors de vue tant que patient).
+  function revive(dt, clear) {
+    for (let i = 0; i < birds.length; i++) {
+      const b = birds[i];
+      if (!b.gone || (b.gone -= dt) > 0) continue;
+      b.gone = RETRY;
+      for (let t = 0; t < 30; t++) {
+        const x = LAKE.x + (rnd() - 0.5) * 1.6 * LAKE.r, z = LAKE.z + (rnd() - 0.5) * 1.6 * LAKE.r;
+        if (!fine(x, z) || !clear(x, z, b.tries < PATIENCE)) continue;
+        b.x = b.tx = x; b.z = b.tz = z; b.speed = 0; b.retarget = 0; b.dip = 0; b.gone = 0;
+        break;
+      }
+      if (b.gone) b.tries++;
+    }
+  }
   function dispose() { for (const k of Object.values(kinds)) for (const mesh of k.meshes) { mesh.geometry.dispose(); mesh.dispose(); } material.dispose(); }
   update(0.001, 0, null, () => 0);
-  return { group, birds, update, startle, dispose };
+  return { group, birds, update, startle, hit, revive, dispose };
 }
