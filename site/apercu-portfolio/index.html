@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Samuel Jaglale</title>
+<meta name="description" content="Samuel Jaglale, software engineer in La Réunion.">
+<link rel="icon" href="data:,">
+<style>
+@font-face { font-family: "Atkinson"; src: url(./assets/fonts/atkinson-400.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Atkinson"; src: url(./assets/fonts/atkinson-700.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+
+:root {
+  --bg: #04070c;
+  --text: #eef1f4;
+  --muted: #a3adb7;
+  --rule: rgba(160, 180, 200, 0.16);
+  --gold: #ffc928;
+  --gutter: 56px;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 18px/1.55 "Atkinson", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+a:focus-visible, canvas:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 2px; }
+
+#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; z-index: 0; }
+body.grab #scene { cursor: grab; }
+body.dragging, body.dragging #scene { cursor: grabbing; user-select: none; }
+
+.top {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 10; height: 64px;
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 0 var(--gutter);
+}
+.top::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 190%; z-index: -1; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(4, 7, 12, 0.94), rgba(4, 7, 12, 0.88) 34%, rgba(4, 7, 12, 0.66) 52%, rgba(4, 7, 12, 0.36) 70%, rgba(4, 7, 12, 0.12) 86%, rgba(4, 7, 12, 0));
+}
+body::after {
+  content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: linear-gradient(to right, rgba(3, 6, 10, 0.6), rgba(3, 6, 10, 0.5) 18%, rgba(3, 6, 10, 0.34) 34%, rgba(3, 6, 10, 0.14) 50%, rgba(3, 6, 10, 0) 66%);
+}
+.top .name { font-weight: 700; text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; }
+.top nav { display: flex; gap: 4px; }
+.top nav a { text-decoration: none; color: var(--muted); min-height: 44px; padding: 0 12px; display: inline-flex; align-items: center; font-size: 16px; }
+.top nav a:hover { color: var(--text); }
+
+.index { position: fixed; right: 28px; top: 50%; transform: translateY(-50%); z-index: 5; list-style: none; margin: 0; padding: 0; text-align: right; }
+.index a { display: flex; justify-content: flex-end; align-items: center; gap: 10px; min-height: 36px; text-decoration: none; color: #7f8a95; font-size: 13px; }
+.index a::after { content: ""; width: 14px; height: 1px; background: currentColor; transition: width 200ms ease-out; }
+.index a[aria-current] { color: var(--text); }
+.index a[aria-current]::after { width: 30px; background: var(--gold); }
+
+main { position: relative; z-index: 1; pointer-events: none; }
+section { min-height: 100vh; display: flex; align-items: center; padding: 96px var(--gutter); }
+.panel { position: relative; width: min(460px, 100%); pointer-events: auto; }
+.panel { text-shadow: 0 1px 2px rgba(2, 4, 8, 0.9), 0 0 12px rgba(2, 4, 8, 0.85), 0 0 28px rgba(2, 4, 8, 0.6); }
+h1 { margin: 0; font-size: 84px; line-height: 0.98; letter-spacing: -0.03em; }
+.role { margin: 16px 0 0; font-size: 21px; color: var(--muted); }
+.hint { margin: 28px 0 0; font-size: 14px; color: var(--muted); display: flex; gap: 10px; align-items: center; }
+.hint::before { content: ""; width: 18px; height: 1px; background: var(--gold); }
+h2 { margin: 0; font-size: 44px; line-height: 1.05; letter-spacing: -0.02em; }
+.panel p { margin: 18px 0 0; }
+.stack { color: var(--muted); font-size: 16px; }
+.credit { color: var(--muted); font-size: 13px; }
+.contact ul { list-style: none; margin: 22px 0 0; padding: 0; display: flex; gap: 32px; flex-wrap: wrap; }
+.contact li a { font-size: 24px; font-weight: 700; min-height: 44px; display: inline-flex; align-items: center; text-decoration-color: var(--gold); text-underline-offset: 6px; }
+.contact .credit { margin-top: 48px; }
+
+.touch { display: none; }
+@media (hover: none) { .fine { display: none; } .touch { display: inline; } }
+.label { position: fixed; left: 0; top: 0; z-index: 4; pointer-events: none; font-size: 14px; font-weight: 700; opacity: 0; transition: opacity 150ms ease-out; white-space: nowrap; text-shadow: 0 1px 8px #000; }
+
+@media (max-width: 760px) {
+  :root { --gutter: 20px; }
+  body { font-size: 17px; }
+  .top { height: 56px; }
+  .top nav a { padding: 0 9px; font-size: 15px; }
+  .index { display: none; }
+  section { min-height: 100svh; align-items: flex-end; padding: 72px var(--gutter) 40px; }
+  body::after { background: linear-gradient(to top, rgba(3, 6, 10, 0.6), rgba(3, 6, 10, 0.55) 22%, rgba(3, 6, 10, 0.43) 40%, rgba(3, 6, 10, 0.27) 55%, rgba(3, 6, 10, 0.1) 70%, rgba(3, 6, 10, 0) 86%); }
+  h1 { font-size: 48px; }
+  .role { font-size: 18px; margin-top: 10px; }
+  h2 { font-size: 32px; }
+  .panel p { margin-top: 12px; }
+  .contact li a { font-size: 20px; }
+  .contact ul { gap: 4px 26px; }
+}
+</style>
+<script type="importmap">
+{ "imports": { "three": "./lib/three.module.js", "three/addons/": "./lib/addons/" } }
+</script>
+</head>
+<body>
+<canvas id="scene" tabindex="0" aria-label="3D scene: Earth with orbiting asteroids, Tux on an ice floe, a lander on the Moon, a depth camera on a small tripod, an old terminal where shell commands are typed, and a server rack. Drag, or use the left and right arrow keys, to turn the object in view."></canvas>
+
+<header class="top">
+  <a class="name" href="#top">Samuel Jaglale</a>
+  <nav aria-label="Main">
+    <a href="#linux">Skills</a>
+    <a href="#rl">Projects</a>
+    <a href="#contact">Contact</a>
+  </nav>
+</header>
+
+<nav class="index" aria-label="Sections">
+  <a href="#top">Intro</a>
+  <a href="#linux">Linux</a>
+  <a href="#rl">Reinforcement learning</a>
+  <a href="#vision">Computer vision</a>
+  <a href="#c">C</a>
+  <a href="#laravel">Laravel</a>
+  <a href="#contact">Contact</a>
+</nav>
+
+<main>
+  <section id="top" data-k="0" aria-label="Introduction">
+    <div class="panel">
+      <h1>Samuel<br>Jaglale</h1>
+      <p class="role">Software engineer, La Réunion.</p>
+      <p class="hint"><span class="fine">Drag the planet to turn it. Hover an asteroid to see its project.</span><span class="touch">Swipe sideways across the planet to turn it.</span></p>
+    </div>
+  </section>
+
+  <section id="linux" data-k="1" aria-labelledby="h-linux">
+    <div class="panel">
+      <h2 id="h-linux">Linux</h2>
+      <p>I deploy small services on a DigitalOcean server, with Docker and Caddy.</p>
+      <p class="stack">Linux, Docker, DigitalOcean, Caddy, Git and GitHub</p>
+      <p class="credit">Tux by Larry Ewing, drawn with The GIMP. 3D version modelled in code for this page.</p>
+    </div>
+  </section>
+
+  <section id="rl" data-k="2" aria-labelledby="h-rl">
+    <div class="panel">
+      <h2 id="h-rl">Reinforcement learning</h2>
+      <p>Team project (3 people, Epitech): a Deep Q-Network agent that learns to land in LunarLander-v3. Tested on five seeds, all passed the 200 average reward.</p>
+      <p class="stack">Python, PyTorch, Gymnasium</p>
+    </div>
+  </section>
+
+  <section id="vision" data-k="3" aria-labelledby="h-vision">
+    <div class="panel">
+      <h2 id="h-vision">Computer vision</h2>
+      <p>I have used OpenCV with an OAK-D Lite camera, and YOLO in a hackathon.</p>
+    </div>
+  </section>
+
+  <section id="c" data-k="4" aria-labelledby="h-c">
+    <div class="panel">
+      <h2 id="h-c">C</h2>
+      <p>42sh: a Unix shell written in C, as a team project.</p>
+    </div>
+  </section>
+
+  <section id="laravel" data-k="5" aria-labelledby="h-laravel">
+    <div class="panel">
+      <h2 id="h-laravel">Laravel</h2>
+      <p>I write backends with Laravel. My internship was in Laravel.</p>
+    </div>
+  </section>
+
+  <section id="contact" class="contact" data-k="6" aria-labelledby="h-contact">
+    <div class="panel">
+      <h2 id="h-contact">Contact</h2>
+      <ul>
+        <li><a href="https://github.com/Jsamuel79">GitHub</a></li>
+        <li><a href="https://www.linkedin.com/in/samuel-jaglale-dalleau-b1a2b5346/">LinkedIn</a></li>
+        <li><a href="mailto:samuel.jaglale-dalleau@epitech.eu">Email</a></li>
+      </ul>
+      <p class="credit">Earth and Moon textures by <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, resized and converted. Asteroids: scanned rock by Rico Cilliers and Greg Zaal (Poly Haven, CC0). Tux by Larry Ewing, drawn with The GIMP. Fonts: Atkinson Hyperlegible and Fragment Mono, <a href="./assets/fonts/atkinson-hyperlegible-OFL.txt">SIL Open Font License</a> (<a href="./assets/fonts/fragment-mono-OFL.txt">Fragment Mono</a>). 3D rendering: three.js, <a href="./lib/LICENSE-three.txt">MIT License</a>.</p>
+    </div>
+  </section>
+</main>
+
+<div class="label" id="label" aria-hidden="true"></div>
+
+<script type="module" src="./scene.js"></script>
+</body>
+</html>
