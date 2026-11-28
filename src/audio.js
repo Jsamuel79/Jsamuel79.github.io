@@ -554,6 +554,7 @@ export function setupAudio() {
   // certains téléphones suspendent le contexte d'eux-mêmes : le geste suivant le relance
   const nudge = () => { if (on && !held && ctx.state !== 'running') wake(); };
   addEventListener('pointerdown', nudge);
+  addEventListener('pointerup', nudge); // au doigt, iOS n'accepte la relance qu'au relâché, pas à l'appui
   addEventListener('keydown', nudge);
 
   return {

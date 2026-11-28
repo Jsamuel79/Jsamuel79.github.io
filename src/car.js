@@ -46,11 +46,20 @@ function carMaterials() {
     caliper: S({ color: '#b98a1c', metalness: 0.35, roughness: 0.42, vertexColors: false }),
   };
 }
+// Dessin 64 x 128 de l'ombre de contact. Le flou vient de l'ombre portée du canvas, pas de ctx.filter (ignoré par Safari) : la
+// forme est tracée hors du cadre et seule son ombre, décalée de FAR, y tombe. shadowBlur vaut deux fois l'écart type.
+export function drawContactShadow(c) {
+  const FAR = 200;
+  const soft = (sigma, alpha, path) => { c.shadowColor = `rgba(0,0,0,${alpha})`; c.shadowBlur = 2 * sigma; c.beginPath(); path(); c.fill(); };
+  c.fillStyle = '#000'; c.shadowOffsetX = FAR;
+  // roundRect manque avant Safari 16 : un rectangle suffit, le flou arrondit les coins
+  soft(7, 0.78, () => (c.roundRect ? c.roundRect(15 - FAR, 16, 34, 96, 10) : c.rect(15 - FAR, 16, 34, 96)));
+  for (const [x, y] of [[17, 28], [47, 28], [17, 98], [47, 98]]) soft(4, 0.5, () => c.ellipse(x - FAR, y, 5, 9, 0, 0, 7));
+}
 function contactShadow() {
   // ombre de contact : ancre la voiture au sol (rectangle arrondi très flou, plus dense sous les roues)
-  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 128; const c = cv.getContext('2d');
-  c.filter = 'blur(7px)'; c.fillStyle = 'rgba(0,0,0,0.78)'; c.beginPath(); c.roundRect(15, 16, 34, 96, 10); c.fill();
-  c.filter = 'blur(4px)'; c.fillStyle = 'rgba(0,0,0,0.5)'; for (const [x, y] of [[17, 28], [47, 28], [17, 98], [47, 98]]) { c.beginPath(); c.ellipse(x, y, 5, 9, 0, 0, 7); c.fill(); }
+  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 128;
+  drawContactShadow(cv.getContext('2d'));
   const tex = new THREE.CanvasTexture(cv);
   const m = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 5.8), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.8, polygonOffset: true, polygonOffsetFactor: -2 }));
   m.rotation.x = -Math.PI / 2; m.rotation.z = Math.PI; m.position.y = 0.035; m.renderOrder = 2; return m;
@@ -193,6 +202,7 @@ export class Car {
   }
 
   update(dt, inp) {
+    if (!(dt > 0)) return; // pas nul : la vitesse du sol sous les roues vaudrait 0 / 0
     surface(this.x, this.z, this.surf); gradient(this.x, this.z, this.grad);
     const n = Math.max(1, Math.ceil(dt * 200)), h = dt / n;
     for (let i = 0; i < n; i++) this.step(h, inp);

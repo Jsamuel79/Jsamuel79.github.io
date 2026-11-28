@@ -228,9 +228,13 @@ let wasGrounded = true, treeT = 1;
 function frame(now) {
   raf = requestAnimationFrame(frame);
   const c0 = performance.now();
-  const rawMs = now - last; last = now;
+  const rawMs = now - last;
+  // Firefox livre parfois deux images au même horodatage (et la première peut précéder start()). Un pas nul donnait des NaN
+  // dans la physique et la caméra, sans retour possible : cette image est sautée.
+  if (!(rawMs > 0)) { if (rawMs < 0) last = now; return; }
+  last = now;
   const dt = Math.min(0.05, rawMs / 1000);
-  if (rawMs > 0 && rawMs < 400) { adaptStep(rawMs, dt); stats.frames++; stats.ms += rawMs; stats.worst = Math.max(stats.worst, rawMs); }
+  if (rawMs < 400) { adaptStep(rawMs, dt); stats.frames++; stats.ms += rawMs; stats.worst = Math.max(stats.worst, rawMs); }
   simTime += dt;
 
   // temps et soleil
