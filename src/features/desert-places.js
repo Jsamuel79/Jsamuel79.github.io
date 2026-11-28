@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { Grains } from './desert-fx.js';
 import { rng } from './desert-layout.js';
 import { ARCH, MESA, SPIRE, POND, CHEST, BOAT, CAIRNS, GLYPH_ANGLE, mesaRadius, footLevel, footRadius, siteHits, palmSpots, tuftSpots, pondDepth, rockLift, liftCamera } from './desert-sites.js';
-import { archGeometry, mesaGeometry, wallsGeometry, wellGeometry, cairnsGeometry, palmGeometry, tuftGeometry, weedGeometry, chestGeometry, CHEST_SIZE, PALM_HEIGHT } from './desert-geo.js';
+import { STRATA_GLSL, archGeometry, mesaGeometry, wallsGeometry, wellGeometry, cairnsGeometry, palmGeometry, tuftGeometry, weedGeometry, chestGeometry, CHEST_SIZE, PALM_HEIGHT } from './desert-geo.js';
 import { makeWeed, stepWeed, windSpeed, bounceCircle, carHit, respawn, outside } from './desert-tumble.js';
 
 const WEEDS = [14, 9, 5];   // boules par niveau de qualité
@@ -219,6 +219,26 @@ export async function makePlaces(ctx, ground) {
   const map = await loadRockTexture(ctx);
   const rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, map, color: map ? new THREE.Color(2.9, 3, 3.1) : new THREE.Color(0.5, 0.28, 0.15) });
   const leafMat = foliageMaterial(lights.uniforms);
+  // Grandes roches : les bancs de grès sont dessinés par pixel d'après l'attribut « band » (nets de près comme de loin, sans
+  // dépendre du maillage). Qualités moyenne et basse (ROCK_LIGHT) : couleur des bancs seule, sans lits fins ni joints sombres.
+  const cliffMat = rockMat.clone();
+  cliffMat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float band; varying float vBand;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBand = band;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vBand;\nconst vec3 BEDS[7] = ${STRATA_GLSL};`)
+      .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+      float beds = vBand * 1.5 + 0.4 * sin(vBand * 1.9) + 0.12 * sin(vBand * 4.3 + 1.0); // bancs d'épaisseur inégale (toujours croissant)
+      float bedI = floor(beds), bedF = beds - bedI;
+      vec3 bed = mix(BEDS[int(mod(bedI * 3.0, 7.0) + 0.5)], BEDS[int(mod(bedI * 3.0 + 3.0, 7.0) + 0.5)], smoothstep(0.88, 1.0, bedF));
+      bed = mix(bed, vec3(0.77, 0.59, 0.46), 0.22);
+      #ifndef ROCK_LIGHT
+        float bedW = fwidth(beds); // de loin, les détails plus fins que le pixel s'effacent au lieu de scintiller
+        bed *= 1.0 - 0.2 * smoothstep(0.84, 0.94, bedF) * (1.0 - smoothstep(0.95, 1.0, bedF)) * clamp(1.0 - bedW * 6.0, 0.0, 1.0); // joint sombre sous chaque banc
+        float lam = abs(fract(beds * 3.7 + 0.3 * sin(beds * 1.7)) - 0.5);
+        bed *= 1.0 - 0.09 * (1.0 - smoothstep(0.05, 0.2, lam)) * clamp(1.0 - bedW * 15.0, 0.0, 1.0); // lits fins
+      #endif
+      diffuseColor.rgb *= bed;`);
+  };
   const casters = []; // { mesh, max : niveau le plus bas qui garde l'ombre }
   const add = (parent, mesh, name, cast = 1) => {
     mesh.name = name; mesh.receiveShadow = true; parent.add(mesh);
@@ -229,9 +249,9 @@ export async function makePlaces(ctx, ground) {
 
   // ---------- grands repères
   const bases = new Map([[MESA.seed, footLevel(ground, MESA)], [SPIRE.seed, footLevel(ground, SPIRE)]]);
-  add(far, new THREE.Mesh(archGeometry(ground(ARCH.x, ARCH.z), { ...ARCH, ground }), rockMat), 'desert-arch');
-  const mesa = add(far, new THREE.Mesh(mesaGeometry({ ...MESA, ground }, bases.get(MESA.seed)), rockMat), 'desert-mesa');
-  add(far, new THREE.Mesh(mesaGeometry({ ...SPIRE, ground }, bases.get(SPIRE.seed)), rockMat), 'desert-spire');
+  add(far, new THREE.Mesh(archGeometry(ground(ARCH.x, ARCH.z), { ...ARCH, ground }), cliffMat), 'desert-arch');
+  const mesa = add(far, new THREE.Mesh(mesaGeometry({ ...MESA, ground }, bases.get(MESA.seed)), cliffMat), 'desert-mesa');
+  add(far, new THREE.Mesh(mesaGeometry({ ...SPIRE, ground }, bases.get(SPIRE.seed)), cliffMat), 'desert-spire');
 
   // ---------- peintures
   const paintMat = new THREE.MeshLambertMaterial({ map: paintingTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
@@ -332,6 +352,7 @@ export async function makePlaces(ctx, ground) {
     st.tier = tier;
     for (const { mesh, geos } of swaps) mesh.geometry = geos[tier ? 1 : 0];
     for (const { mesh, max } of casters) mesh.castShadow = tier < 2 && tier <= max;
+    if (!!cliffMat.defines?.ROCK_LIGHT !== tier > 0) { cliffMat.defines = tier ? { ROCK_LIGHT: 1 } : {}; cliffMat.needsUpdate = true; }
     grass.count = Math.ceil(tufts.length * (TUFTS[tier] ?? 0.6));
     weedMesh.count = WEEDS[tier] ?? 9;
   }
@@ -419,7 +440,7 @@ export async function makePlaces(ctx, ground) {
       const { camera, env, sky } = c, t = env.time;
       const dist = Math.hypot(camera.position.x - D.x, camera.position.z - D.z);
       if (st.tier !== c.tierIndex) setTier(c.tierIndex);
-      rockMat.emissive.setRGB(0.028, 0.013, 0.006).multiplyScalar(sky?.daylight ?? 1); // le sable renvoie du jour sur les faces à l'ombre
+      rockMat.emissive.setRGB(0.028, 0.013, 0.006).multiplyScalar(sky?.daylight ?? 1); cliffMat.emissive.copy(rockMat.emissive); // le sable renvoie du jour sur les faces à l'ombre
       oasis.visible = dist < D.r + 48;
       near.visible = dist < D.r + 40;
       keepCameraOut(dt, c);

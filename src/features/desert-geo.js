@@ -25,7 +25,9 @@ export class Soup {
   }
   get triangles() { return this.pos.length / 9; }
   // uvScale > 0 : coordonnées de texture par projection sur le plan le plus face au triangle (en mètres)
-  geometry(uvScale = 0) {
+  // cliff : grande roche — attribut « band » (bancs dessinés par pixel dans le matériau), teinte de sommet réduite au grain,
+  // normales adoucies sauf aux arêtes franches (ressauts, bord du plateau).
+  geometry(uvScale = 0, cliff = false) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
@@ -40,6 +42,16 @@ export class Soup {
       }
       geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     }
+    if (cliff) {
+      const p = this.pos, band = new Float32Array(p.length / 3), col = geo.attributes.color.array;
+      for (let i = 0; i < band.length; i++) {
+        const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2];
+        band[i] = bandAt(x, y, z);
+        col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = 0.86 + 0.28 * noise3(x * 0.9, y * 0.9, z * 0.9);
+      }
+      geo.setAttribute('band', new THREE.BufferAttribute(band, 1));
+      soften(geo); // après les UV : la projection se choisit sur la normale de la face
+    }
     geo.computeBoundingSphere(); geo.computeBoundingBox();
     return geo;
   }
@@ -49,8 +61,38 @@ export class Soup {
 // Strates horizontales : la même suite de bancs sur tous les rochers, ondulée par un bruit.
 // (la texture de roche est déjà brun orangé : les bancs restent pâles, sinon le grès vire au rouge sombre)
 const STRATA = [srgb(0.92, 0.82, 0.74), srgb(0.86, 0.71, 0.62), srgb(0.98, 0.93, 0.86), srgb(0.73, 0.62, 0.56), srgb(0.9, 0.79, 0.68), srgb(1, 0.99, 0.95), srgb(0.82, 0.67, 0.59)];
+const bandAt = (x, y, z) => y * 0.78 + vnoise(x * 0.12 + 4, z * 0.12 + 9) * 1.5;
+// Les mêmes bancs pour le matériau des grandes roches (desert-places.js) : couleur du banc d'après l'attribut « band ».
+export const STRATA_GLSL = `vec3[${STRATA.length}](${STRATA.map((c) => `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`).join(', ')})`;
+// Normales adoucies : en chaque point, moyenne (pondérée par l'aire) des faces voisines à moins de ~60° de la face du sommet.
+// Les facettes du bruit disparaissent, les ressauts et le bord du plateau restent francs. Même nombre de sommets : coût GPU nul.
+export function soften(geo, crease = 0.5) {
+  const p = geo.attributes.position.array, n = geo.attributes.normal.array, count = p.length / 3;
+  const area = new Float32Array(count), at = new Map(), out = new Float32Array(n.length);
+  for (let i = 0; i < count; i += 3) {
+    const ax = p[i * 3 + 3] - p[i * 3], ay = p[i * 3 + 4] - p[i * 3 + 1], az = p[i * 3 + 5] - p[i * 3 + 2];
+    const bx = p[i * 3 + 6] - p[i * 3], by = p[i * 3 + 7] - p[i * 3 + 1], bz = p[i * 3 + 8] - p[i * 3 + 2];
+    area[i] = area[i + 1] = area[i + 2] = Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
+  }
+  for (let i = 0; i < count; i++) {
+    const key = `${Math.round(p[i * 3] * 500)},${Math.round(p[i * 3 + 1] * 500)},${Math.round(p[i * 3 + 2] * 500)}`;
+    if (!at.has(key)) at.set(key, []);
+    at.get(key).push(i);
+  }
+  for (const group of at.values()) for (const i of group) {
+    let x = 0, y = 0, z = 0;
+    for (const j of group) {
+      if (n[i * 3] * n[j * 3] + n[i * 3 + 1] * n[j * 3 + 1] + n[i * 3 + 2] * n[j * 3 + 2] < crease) continue;
+      x += n[j * 3] * area[j]; y += n[j * 3 + 1] * area[j]; z += n[j * 3 + 2] * area[j];
+    }
+    const l = Math.hypot(x, y, z);
+    if (l > 1e-9) { out[i * 3] = x / l; out[i * 3 + 1] = y / l; out[i * 3 + 2] = z / l; } else { out[i * 3] = n[i * 3]; out[i * 3 + 1] = n[i * 3 + 1]; out[i * 3 + 2] = n[i * 3 + 2]; }
+  }
+  n.set(out); geo.attributes.normal.needsUpdate = true;
+  return geo;
+}
 function strata(p, light = 1) {
-  const band = p.y * 0.78 + vnoise(p.x * 0.12 + 4, p.z * 0.12 + 9) * 1.5;
+  const band = bandAt(p.x, p.y, p.z);
   const i = Math.floor(band), f = band - i, at = (k) => STRATA[(((k * 3) % STRATA.length) + STRATA.length) % STRATA.length];
   return at(i).clone().lerp(at(i + 1), smooth(0.8, 1, f)).multiplyScalar(light * (0.88 + 0.24 * noise3(p.x * 0.9, p.y * 0.9, p.z * 0.9)));
 }
@@ -89,7 +131,7 @@ export function addBoulder(soup, x, y, z, sx, sy, sz, seed, detail = 0) {
 }
 
 // Mesa ou aiguille : anneaux empilés suivant mesaRadius, dessus plat un peu bombé. base : altitude du pied (y = 0).
-export function mesaGeometry(spec, base, around = spec.r > 4 ? 44 : 22) {
+export function mesaGeometry(spec, base, around = spec.r > 4 ? 52 : 26) {
   const soup = new Soup();
   const levels = [-0.3, 0, 0.05, 0.11, 0.17, 0.22, 0.29, 0.36, 0.42, 0.46, 0.52, 0.59, 0.66, 0.7, 0.76, 0.81, 0.845, 0.87, 0.91, 0.955, 1];
   const at = (i, t) => {
@@ -100,7 +142,15 @@ export function mesaGeometry(spec, base, around = spec.r > 4 ? 44 : 22) {
     const top = t >= 1 ? (vnoise(a * 3 + spec.seed, 2) - 0.5) * 0.7 : 0;
     return V(spec.x + Math.cos(a) * r, base + y + top, spec.z + Math.sin(a) * r);
   };
-  const grid = levels.map((t) => unwrap(Array.from({ length: around }, (_, i) => at(i, t)), 2 * Math.PI * spec.r, t * spec.h));
+  // Texture : un nombre entier de répétitions autour de la roche (pas de couture), et v qui suit la longueur réelle du profil
+  // (pas d'étirement sur l'éboulis ni sur les ressauts).
+  const UV = 0.16, width = Math.max(1, Math.round(2 * Math.PI * spec.r * UV)) / UV;
+  let run = 0;
+  const grid = levels.map((t, k, all) => {
+    const ring = Array.from({ length: around }, (_, i) => at(i, t));
+    if (k) { const below = Array.from({ length: around }, (_, i) => at(i, all[k - 1])); run += ring.reduce((sum, p, i) => sum + p.distanceTo(below[i]), 0) / around; }
+    return unwrap(ring, width, run);
+  });
   for (let k = 0; k + 1 < grid.length; k++) rings(soup, grid[k], grid[k + 1], levels[k] < 0.1 ? 0.94 : 1);
   // dessus (texture à plat)
   const top = grid[grid.length - 1].map((p) => p.clone()), mid = top.map((p) => V(lerp(p.x, spec.x, 0.55), base + spec.h + 0.45 + (vnoise(p.x, p.z) - 0.5) * 0.6, lerp(p.z, spec.z, 0.55)));
@@ -116,7 +166,15 @@ export function mesaGeometry(spec, base, around = spec.r > 4 ? 44 : 22) {
     const x = spec.x + Math.cos(a) * d, z = spec.z + Math.sin(a) * d;
     addBoulder(soup, x, (spec.ground?.(x, z) ?? base) + s * 0.25, z, s, s * 0.7, s * 0.9, i + spec.seed);
   }
-  return soup.geometry(0.16);
+  // pierraille : petits éclats serrés contre le pied (même règle de distance que les blocs, plus petits : rien ne dépasse davantage)
+  const g = rng(spec.seed * 131);
+  for (let i = 0; i < Math.round(spec.r * 2.2); i++) {
+    const a = g() * Math.PI * 2, d = mesaRadius(spec, a, 0.04) + (g() - 0.4) * 0.5, s = (0.14 + g() * 0.24) * Math.min(1, spec.r / 4);
+    if (spec.glyph && Math.abs(Math.atan2(Math.sin(a - 0.2), Math.cos(a - 0.2))) < 0.75) continue;
+    const x = spec.x + Math.cos(a) * d, z = spec.z + Math.sin(a) * d;
+    addBoulder(soup, x, (spec.ground?.(x, z) ?? base) + s * 0.2, z, s, s * 0.6, s * 0.85, i * 3 + spec.seed);
+  }
+  return soup.geometry(UV, true);
 }
 
 // Arche : section arrondie balayée le long d'un cintre ; les pieds descendent sous le sable. base : sol au milieu du passage.
@@ -158,7 +216,7 @@ export function archGeometry(base, arch = ARCH, along = 52, around = 18) {
     const q = world(lx, 0, lz);
     addBoulder(soup, q.x, (arch.ground?.(q.x, q.z) ?? base) + s * 0.2, q.z, s, s * 0.7, s * 0.9, i + side * 3);
   }
-  return soup.geometry(0.2);
+  return soup.geometry(0.2, true);
 }
 
 // Pierre de taille usée : boîte aux coins déplacés.
