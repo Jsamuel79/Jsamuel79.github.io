@@ -17,7 +17,8 @@
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; background: var(--ink); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; overflow: hidden; overscroll-behavior: none; }
-  body { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  @media (pointer: coarse) { html, body { touch-action: none; } } /* ni double-tap ni pincement : tout le geste va au jeu */
   canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; touch-action: none; }
   button { font: inherit; color: var(--text); cursor: pointer; }
   button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; box-shadow: 0 0 0 7px rgba(11,13,18,.6); }
@@ -93,6 +94,9 @@
   #load .track { width: 160px; height: 1px; background: rgba(244,244,242,.18); overflow: hidden; }
   #bar { height: 100%; background: var(--text); transform-origin: left; transform: scaleX(.05); transition: transform .25s; }
   #fail { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; background: var(--ink); z-index: 6; }
+  #lost { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 16px; text-align: center; padding: 24px; background: var(--ink); z-index: 7; }
+  #lost p { margin: 0; max-width: 24em; }
+  #reload { min-height: 44px; padding: 0 22px; border-radius: 10px; border: 1px solid var(--line); background: var(--glass); touch-action: manipulation; }
   @media (prefers-reduced-motion: reduce) { #load, #hint, #bar, #sound { transition: none; } }
 </style>
 </head>
@@ -135,6 +139,7 @@
   </button>
 </div>
 <div id="load" role="status"><p>Loading</p><div class="track"><div id="bar"></div></div></div>
+<div id="lost" role="alert" hidden><p id="lost-msg"></p><button id="reload" type="button">Reload</button></div>
 <div id="fail" hidden><div><p>This page needs WebGL 2, which this browser or device does not provide.</p></div></div>
 <noscript><div style="position:fixed;inset:0;display:grid;place-content:center;background:#0b0d12;color:#f4f4f2;text-align:center;padding:24px;z-index:9">This page needs JavaScript.</div></noscript>
 <script type="module" src="./app.js"></script>

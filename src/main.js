@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from './sky.js';
-import { makeHeightTexture, makeTerrain, Forest, makeRocks, makeGrass, makeMountains, loadGroundTextures } from './world.js';
+import { makeHeightTexture, makeTerrain, Forest, makeRocks, makeGrass, makeMountains, loadGroundTextures, BLADE_FULL, BLADE_LIGHT } from './world.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -14,6 +14,7 @@ import { Dust, Fireflies } from './particles.js';
 import { Input } from './input.js';
 import { height } from './terrain.js';
 import { colliders } from './collide.js';
+import { makeAdapt, pixelRatio } from './features/adapt-logic.js';
 
 const params = new URLSearchParams(location.search);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -26,12 +27,16 @@ const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 // ---------------------------------------------------------------- Niveaux de qualité
 const TIERS = [
   { name: 'high', post: -1, dpr: Math.min(window.devicePixelRatio || 1, 1.75), shadow: 1536, grass: 62000, trees: 1400, hill: 3200, near: 120, lod: 33, dust: 1400, flies: 500, oct: 4, aa: true },
+  // medium et low : brins d'herbe à 3 triangles, décor et ombres allégés (features/lean.js), textures réduites
   { name: 'medium', post: -1, dpr: Math.min(window.devicePixelRatio || 1, 1.25), shadow: 1024, grass: 55000, trees: 900, hill: 2600, near: 100, lod: 34, dust: 800, flies: 300, oct: 3, aa: false },
   { name: 'low', post: -1, dpr: 1, shadow: 0, grass: 24000, trees: 450, hill: 1600, near: 60, lod: 26, dust: 400, flies: 150, oct: 2, aa: false },
 ];
 let tierIndex = params.has('tier') ? Math.max(0, Math.min(2, +params.get('tier'))) : (navigator.connection?.saveData || (navigator.deviceMemory && navigator.deviceMemory < 4)) ? 2 : coarse ? 1 : 0;
 if (params.has('msaa')) TIERS.forEach((t) => { if (t.post >= 0) t.post = +params.get('msaa'); }); // essais : ?msaa=0|2|4, ?no=bloom
 let tier = TIERS[tierIndex];
+const tierBest = tierIndex; // niveau de départ : la qualité adaptative ne le dépasse jamais, la taille des textures en dépend
+// écrans tactiles : budget de pixels dessinés par niveau (sans effet sur un téléphone, borne les tablettes)
+const PIXELS = coarse ? [Infinity, 900000, 500000] : [Infinity, Infinity, Infinity];
 let resScale = 1; // échelle de résolution dynamique (0.6 à 1)
 
 const canvas = $('c');
@@ -97,7 +102,7 @@ const bar = $('bar'), wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function load() {
   const step = async (p, fn) => { fn(); bar.style.transform = `scaleX(${p})`; await nextFrame(); };
   // textures et voiture demandées tout de suite : elles arrivent pendant la génération du monde (réseau lent)
-  const textures = loadGroundTextures(ASSETS, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+  const textures = loadGroundTextures(ASSETS, Math.min([8, 4, 2][tierBest], renderer.capabilities.getMaxAnisotropy()), 10000, tierBest === 2 ? 512 : Infinity);
   const getCar = () => loadCarModel(ASSETS + 'car/car.glb');
   const carFile = getCar().catch(() => wait(1500).then(getCar)); // une seconde chance : sans voiture, pas de jeu
   carFile.catch(() => {}); // l'échec est traité à l'attente, plus bas
@@ -121,7 +126,7 @@ async function load() {
 const ASSETS = new URL('./assets/', document.baseURI).href;
 const audio = setupAudio();
 const listeners = {};
-const ctx = { THREE, scene, camera, renderer, audio, terrain: terrainApi, colliders, reduced, params, inp: null, env: { hour: 0, time: 0, fogColor: scene.fog.color, fogDensity: 0 },
+const ctx = { THREE, scene, camera, renderer, audio, terrain: terrainApi, colliders, reduced, params, inp: null, startTier: tierBest, env: { hour: 0, time: 0, fogColor: scene.fog.color, fogDensity: 0 },
   asset: (p) => ASSETS + p, loadGLTF: (p) => gltfLoader.loadAsync(ASSETS + p),
   on: (evt, fn) => { (listeners[evt] ||= []).push(fn); }, emit: (evt, data) => { for (const fn of listeners[evt] || []) fn(data); } };
 // Prise de main par un module (barque, pêche...) : carActive=false gare la voiture (frein à main) et rawInp garde les commandes du joueur ;
@@ -135,7 +140,7 @@ function applyTier() {
   tier = TIERS[tierIndex];
   sunLight.castShadow = tier.shadow > 0;
   if (tier.shadow > 0 && sunLight.shadow.mapSize.x !== tier.shadow) { sunLight.shadow.mapSize.set(tier.shadow, tier.shadow); if (sunLight.shadow.map) { sunLight.shadow.map.dispose(); sunLight.shadow.map = null; } }
-  grass.geometry.instanceCount = tier.grass;
+  grass.geometry.instanceCount = tier.grass; grass.geometry.setDrawRange(...(tierIndex ? BLADE_LIGHT : BLADE_FULL));
   forest.setTier(tier.trees, tier.hill, tier.near, tier.lod); colliders.treeLimit = forest.trees.count; treeT = 1;
   flies.points.geometry.setDrawRange(0, tier.flies); dust.points.geometry.setDrawRange(0, tier.dust);
   sky.uniforms.uOct.value = tier.oct;
@@ -144,33 +149,24 @@ function applyTier() {
 }
 function resize() {
   const w = innerWidth, h = innerHeight;
-  renderer.setPixelRatio(tier.dpr * resScale); renderer.setSize(w, h, false);
+  renderer.setPixelRatio(pixelRatio(tier.dpr, w, h, PIXELS[tierIndex]) * resScale); renderer.setSize(w, h, false);
   setupPost(w, h);
   camera.aspect = w / h; camera.updateProjectionMatrix();
   const scale = renderer.domElement.height / (2 * Math.tan((camera.fov * Math.PI) / 360));
   dust.uniforms.uScale.value = scale; flies.uniforms.uScale.value = scale;
 }
 addEventListener('resize', () => { if (car) resize(); });
-// La qualité baisse quand les images traînent (> 22 ms en moyenne glissante pendant 1,5 s) et remonte quand elles tiennent la
-// cadence de l'écran (< 17,6 ms, soit 60 Hz et plus) pendant upWait secondes. Une remontée qui ne tient pas (rechute dans les
-// 12 s) double l'attente avant la suivante : pas de va-et-vient. Les premières secondes (chargement, compilation des shaders)
-// et celles qui suivent un changement ne comptent pas. Le niveau ne dépasse jamais celui choisi au démarrage.
-const tierBest = tierIndex;
-let ema = 16.7, slowT = 0, fastT = 0, warm = 0, upWait = 8, lastUp = -1e9;
-function adapt(dtMs, dt) {
+// certains téléphones annoncent la rotation avant d'avoir les nouvelles dimensions : on repasse un peu après
+addEventListener('orientationchange', () => setTimeout(() => { if (car) resize(); }, 300));
+// tactile : ni zoom (double-tap, ou joystick et dérapage pris pour un pincement) ni menu contextuel sur appui long
+if (coarse) for (const type of ['contextmenu', 'dblclick', 'gesturestart']) document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+// Les règles (seuils, hystérésis) sont dans features/adapt-logic.js.
+const adapt = makeAdapt({ best: tierBest, skip: coarse });
+let jsMs = 0; // travail JS de l'image précédente
+function adaptStep(dtMs, dt) {
   if (params.has('noadapt')) return;
-  if ((warm += dt) < 4) { ema = 16.7; return; }
-  ema += (dtMs - ema) * 0.08;
-  if (ema > 22) { slowT += dt; fastT = 0; } else if (ema < 17.6) { fastT += dt; slowT = 0; } else { slowT = fastT = 0; }
-  if (slowT > 1.5) {
-    slowT = 0; if (simTime - lastUp < 12) upWait = Math.min(120, upWait * 2);
-    if (resScale > 0.72) resScale = Math.max(0.7, resScale - 0.1); else if (tierIndex < 2) { tierIndex++; resScale = 0.9; } else if (resScale > 0.62) resScale = 0.6; else return;
-    applyTier(); ema = 16.7; warm = 2.5;
-  } else if (fastT > upWait && (resScale < 1 || tierIndex > tierBest)) {
-    fastT = 0; lastUp = simTime;
-    if (resScale < 1) resScale = Math.min(1, resScale + 0.1); else { tierIndex--; resScale = 0.8; }
-    applyTier(); ema = 16.7; warm = 2.5;
-  }
+  const next = adapt(tierIndex, resScale, dtMs, dt, simTime, jsMs);
+  if (next) { tierIndex = next.tier; resScale = next.res; applyTier(); }
 }
 
 // ---------------------------------------------------------------- Post-traitement
@@ -234,7 +230,7 @@ function frame(now) {
   const c0 = performance.now();
   const rawMs = now - last; last = now;
   const dt = Math.min(0.05, rawMs / 1000);
-  if (rawMs > 0 && rawMs < 400) { adapt(rawMs, dt); stats.frames++; stats.ms += rawMs; stats.worst = Math.max(stats.worst, rawMs); }
+  if (rawMs > 0 && rawMs < 400) { adaptStep(rawMs, dt); stats.frames++; stats.ms += rawMs; stats.worst = Math.max(stats.worst, rawMs); }
   simTime += dt;
 
   // temps et soleil
@@ -287,7 +283,8 @@ function frame(now) {
   updateCarEnv(day);
   
   // ciel et environnement
-  if ((envTimer += dt) > (reduced ? 4 : 1.2)) { envTimer = 0; updateEnv(); }
+  // refaire la carte d'environnement coûte une pointe sur un GPU de téléphone : moins souvent en moyenne et basse
+  if ((envTimer += dt) > (reduced ? 4 : tierIndex ? 3 : 1.2)) { envTimer = 0; updateEnv(); }
 
   // caméra
   let dy = car.yaw - camYaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); camYaw += dy * (1 - Math.exp(-3 * dt));
@@ -345,7 +342,7 @@ function frame(now) {
   if (kmh !== lastSpeed) { lastSpeed = kmh; hudSpeed.textContent = kmh; $('bar-speed').style.transform = `scaleX(${Math.min(1, kmh / 165)})`; }
   const tt = fmtTime(hour) + (reduced ? '' : RATES[rateIndex] === 0 ? ', paused' : RATES[rateIndex] === 4 ? ', 4×' : '');
   if (tt !== lastTime) { lastTime = tt; hudTime.textContent = tt; }
-  stats.cpu += performance.now() - c0;
+  jsMs = performance.now() - c0; stats.cpu += jsMs;
 }
 
 // ---------------------------------------------------------------- Mesure GPU (uniquement avec ?bench)
@@ -362,9 +359,34 @@ function gpuEnd() {
 }
 
 // ---------------------------------------------------------------- Pause quand l'onglet est caché
-function start() { if (running) return; running = true; last = performance.now(); raf = requestAnimationFrame(frame); }
+function start() { if (running || lost) return; running = true; last = performance.now(); raf = requestAnimationFrame(frame); }
 function stop() { running = false; cancelAnimationFrame(raf); }
-document.addEventListener('visibilitychange', () => { if (document.hidden) { stop(); audio.suspend(); } else { start(); audio.resume(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { stop(); audio.suspend(); } else if (!lost) { start(); audio.resume(); } });
+
+// ---------------------------------------------------------------- Perte du contexte WebGL (courante sur téléphone : mémoire, veille)
+// Perdu : la boucle s'arrête et un message propose de recharger. Rendu par le navigateur : three.js recrée programmes,
+// géométries et textures ; restent à refaire ici les images calculées sur le GPU (environnement, ombres). Perdu pendant le
+// chargement : des images calculées une seule fois peuvent être vides, seul le rechargement est proposé.
+let lost = false, played = false, mustReload = false;
+function lostMessage(text) { $('lost-msg').textContent = text; $('lost').hidden = false; }
+$('reload').addEventListener('click', () => location.reload());
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault(); lost = true; mustReload ||= !played; stop(); audio.suspend();
+  lostMessage(mustReload ? 'The graphics were interrupted by your device. Reload the page to continue.' : 'The graphics were interrupted by your device. The page should resume by itself; if it does not, reload it.');
+});
+canvas.addEventListener('webglcontextrestored', () => {
+  if (mustReload) return; // le message reste, avec son bouton
+  lost = false;
+  try {
+    envTarget = null; envTimer = 1e9; // refaite à la prochaine image
+    if (sunLight.shadow.map) { sunLight.shadow.map = null; }
+    if (post.composer) { post.composer = null; post.samples = -1; }
+    if (dayEnv.target) { dayEnv.target = null; loadDayEnv().catch((e) => console.warn('day sky', e)); }
+    resize();
+    $('lost').hidden = true;
+    if (!document.hidden) { start(); audio.resume(); }
+  } catch (e) { console.error(e); lost = true; lostMessage('The page could not resume. Reload it to continue.'); }
+});
 
 // ---------------------------------------------------------------- Démarrage
 load().then(() => {
@@ -376,7 +398,7 @@ load().then(() => {
   if (no.includes('terrain')) terrain.visible = false; if (no.includes('sky')) sky.mesh.visible = false;
   if (params.has('hour')) hour = +params.get('hour');
   if (params.has('freeze')) rateIndex = 2;
-  start();
+  played = !lost; start();
   // le ciel HDR (1 Mo, pour les reflets) passe après les modèles, qui comptent plus
   if (tierIndex < 2 && !no.includes('hdr')) features.then(loadDayEnv).catch((e) => console.warn('day sky', e));
   requestAnimationFrame(() => requestAnimationFrame(() => { $('load').classList.add('done'); setTimeout(() => ($('load').hidden = true), 700); }));

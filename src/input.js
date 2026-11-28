@@ -32,7 +32,9 @@ export class Input {
     pad.addEventListener('pointerdown', (e) => { id = e.pointerId; pad.setPointerCapture(id); const b = pad.getBoundingClientRect(); cx = b.left + b.width / 2; cy = b.top + b.height / 2; move(e); e.preventDefault(); });
     pad.addEventListener('pointermove', (e) => { if (e.pointerId === id) move(e); });
     const end = (e) => { if (e.pointerId === id) { id = null; this.touch.x = this.touch.y = 0; knob.style.transform = 'translate(0,0)'; } };
-    pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', end);
+    pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', end); pad.addEventListener('lostpointercapture', end);
+    // rotation du téléphone pendant la conduite : le manche a changé de place, il est relâché
+    matchMedia('(orientation: portrait)').addEventListener('change', () => end({ pointerId: id }));
     const bind = (el, down, up) => { if (!el) return; el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); down(); e.preventDefault(); }); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); };
     bind(document.getElementById('btn-drift'), () => (this.touch.hand = true), () => (this.touch.hand = false));
     bind(document.getElementById('btn-reset'), () => this.onReset(), () => {});

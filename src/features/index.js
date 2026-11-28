@@ -18,6 +18,7 @@
 //   sky                                     { sunDir (Vector3), sunColor, horizon, zenith (Color), daylight 0..1, nightness 0..1 }
 //   env                                     { hour (0..24), time (s simulées), fogColor (Color), fogDensity }
 //   tier, tierIndex                         niveau de qualité courant ({ name: 'high'|'medium'|'low', ... }, 0..2)
+//   startTier                               niveau choisi au démarrage (lean.js : taille des textures)
 //   reduced                                 true si prefers-reduced-motion
 //   params                                  URLSearchParams de la page
 //   asset(chemin)                           URL d'un fichier de src/assets/ (ex. ctx.asset('models/duck.glb'))
@@ -39,10 +40,11 @@ import desert from './desert.js';
 import animals from './animals.js';
 import props from './props.js';
 import guide from './guide.js';
+import lean from './lean.js';
 
 // Les objets à bousculer viennent avant le lac et le désert : ils sont près du départ (et avant les animaux, qui les contournent).
 // Les repères suivent aussitôt (après props, pour le panneau renversable) : ils n'attendent ni le lac, ni le désert, ni les animaux.
-export const MODULES = [water, ford, view, horn, damage, props, guide, lake, desert, animals];
+export const MODULES = [water, ford, view, horn, damage, props, guide, lake, desert, animals, lean]; // lean en dernier : il allège ce que les autres ont posé
 const active = [];
 
 // Module arrivé après le démarrage : ses objets ne s'affichent qu'une fois compilés, et jamais avant sa première mise à jour.

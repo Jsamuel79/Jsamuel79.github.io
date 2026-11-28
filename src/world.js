@@ -41,14 +41,16 @@ vec2 hsample(vec2 xz) {
 
 // --- Textures de sol (Poly Haven, CC0, préparées par outils/preparer-assets.mjs). Pour en changer : remplacer les fichiers.
 // Image absente ou trop lente (patience, en ms) : le sol prend une couleur unie, remplacée si l'image finit par arriver.
-export async function loadGroundTextures(base, anisotropy = 8, patience = 10000) {
+export async function loadGroundTextures(base, anisotropy = 8, patience = 10000, maxSize = Infinity) {
   const L = new THREE.ImageLoader();
   const one = (f, color) => new Promise((done) => {
     const flat = document.createElement('canvas'); flat.width = flat.height = 4;
     const c = flat.getContext('2d'); c.fillStyle = color; c.fillRect(0, 0, 4, 4);
     const t = new THREE.Texture(flat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = anisotropy; t.needsUpdate = true;
     const timer = setTimeout(() => done(t), patience), settle = () => { clearTimeout(timer); done(t); };
-    L.load(base + f, (img) => { t.dispose(); t.image = img; t.needsUpdate = true; settle(); }, undefined, (e) => { console.warn('ground texture', f, e); settle(); }); // dispose : la taille change
+    // qualité basse : image réduite avant d'aller sur le GPU
+    const fit = (img) => { if (img.width <= maxSize) return img; const cv = document.createElement('canvas'); cv.width = cv.height = maxSize; cv.getContext('2d').drawImage(img, 0, 0, maxSize, maxSize); return cv; };
+    L.load(base + f, (img) => { t.dispose(); t.image = fit(img); t.needsUpdate = true; settle(); }, undefined, (e) => { console.warn('ground texture', f, e); settle(); }); // dispose : la taille change
   });
   const [grass, dirt, rock] = await Promise.all([one('textures/aerial_grass_rock.webp', '#6f7443'), one('textures/rocky_trail.webp', '#86735a'), one('textures/rock_face.webp', '#7c766d')]);
   return { grass, dirt, rock };
@@ -601,14 +603,17 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
+// Plages d'index d'un brin : complet (5 triangles, qualité haute), puis allégé (3 triangles, même silhouette à quelques mm).
+export const BLADE_FULL = [0, 15], BLADE_LIGHT = [15, 9];
 export function makeGrass(count, heightTex, tex) {
   const W = [0.015, 0.012, 0.007, 0.0];
   const P = [], I = [];
   [0, 0.34, 0.68].forEach((y, k) => { P.push(-W[k], y, 0, W[k], y, 0); });
   P.push(0, 1, 0);
   I.push(0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6);
+  I.push(0, 1, 4, 1, 5, 4, 4, 5, 6); // brin allégé
   const geo = new THREE.InstancedBufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setIndex(I);
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setIndex(I); geo.setDrawRange(...BLADE_FULL);
   const off = new Float32Array(count * 2), rnd = new Float32Array(count * 3), r = rng(7), PATCH = 50;
   for (let i = 0; i < count; i++) { off[i * 2] = r() * PATCH; off[i * 2 + 1] = r() * PATCH; rnd[i * 3] = r(); rnd[i * 3 + 1] = r(); rnd[i * 3 + 2] = r(); }
   geo.setAttribute('aOff', new THREE.InstancedBufferAttribute(off, 2)); geo.setAttribute('aRnd', new THREE.InstancedBufferAttribute(rnd, 3));
