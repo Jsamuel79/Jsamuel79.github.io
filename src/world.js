@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { HALF, R_OPEN, R_WALL, height, heightV6, fbm, vnoise, gradient, biome, trail, pathDistance, cleared, jumpZone, setTerrainGrid } from './terrain.js';
 import { colliders } from './collide.js';
 import { makeSandTexture } from './features/desert-sand.js';
+import { fellable } from './features/felling-logic.js';
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 function rng(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
@@ -433,7 +434,7 @@ export class Forest {
       if (bio.desert > 0.02) continue; // pas d'épicéa au bord des dunes
       if (cleared(x, z)) continue; // chemins, tremplins et leur réception restent dégagés
       q.setFromAxisAngle(up, ry); s.set(k * (0.88 + s1 * 0.24), k * (0.9 + s2 * 0.3), k * (0.88 + s3 * 0.24)); p.set(x, height(x, z) - 0.1, z);
-      m.compose(p, q, s); this.trees.setMatrixAt(placed, m); colliders.add(x, z, 0.3 * k + 0.12, 'tree', placed, 10.25 * s.y); // tronc (0,24 m x échelle) + marge : plus de mur invisible sous les branches
+      m.compose(p, q, s); this.trees.setMatrixAt(placed, m); colliders.add(x, z, 0.3 * k + 0.12, 'tree', placed, 10.25 * s.y).tree = fellable([{ mesh: this.trees, i: placed }], p.y, this); // tronc (0,24 m x échelle) + marge : plus de mur invisible sous les branches
       c.setRGB(0.84 + c1 * 0.3, 0.86 + c2 * 0.26, 0.8 + c3 * 0.3); this.trees.setColorAt(placed, c);
       placed++;
     }
@@ -450,12 +451,13 @@ export class Forest {
       const k = 0.85 + r2() * 0.75 + (d > 300 ? 0.25 : 0);
       q.setFromAxisAngle(up, r2() * 6.28); s.set(k, k * (0.9 + r2() * 0.3), k); p.set(x, h - 0.3, z); m.compose(p, q, s);
       const v = 0.8 + r2() * 0.3; c.setRGB(v * (0.92 + r2() * 0.16), v, v * (0.9 + r2() * 0.2));
-      hm.push({ d, g: steps.findIndex((n) => placed < n), m: m.toArray(), c: c.toArray() });
-      if (d < 224 && placed < steps[0]) colliders.add(x, z, 0.3 * k + 0.12, 'tree', -1, 10.25 * s.y); // au bord de la zone atteignable : tronc solide (arbres présents à tous les niveaux)
+      // au bord de la zone atteignable : tronc solide (arbres présents à tous les niveaux)
+      const col = d < 224 && placed < steps[0] ? colliders.add(x, z, 0.3 * k + 0.12, 'tree', -1, 10.25 * s.y) : null;
+      hm.push({ d, g: steps.findIndex((n) => placed < n), m: m.toArray(), c: c.toArray(), y: p.y, col });
       placed++;
     }
     // rangés par niveau de qualité (préfixes), puis du centre vers l'extérieur : à peu près d'avant en arrière vu de la plaine
-    hm.sort((a, b) => a.g - b.g || a.d - b.d).forEach((t, i) => { this.hill.instanceMatrix.array.set(t.m, i * 16); this.hill.setColorAt(i, c.fromArray(t.c)); });
+    hm.sort((a, b) => a.g - b.g || a.d - b.d).forEach((t, i) => { this.hill.instanceMatrix.array.set(t.m, i * 16); this.hill.setColorAt(i, c.fromArray(t.c)); if (t.col) t.col.tree = fellable([{ mesh: this.hill, i }], t.y, this); });
     this.hill.count = placed; this.hill.userData.max = placed;
     for (const im of [this.trees, this.hill]) { im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true; im.castShadow = false; im.receiveShadow = false; im.frustumCulled = false; }
     this.near = new THREE.InstancedMesh(nearGeo, nearMat, nearMax); this.near.count = 0; this.near.frustumCulled = false;
@@ -463,6 +465,8 @@ export class Forest {
     this.near.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.near.setColorAt(0, c); this.near.instanceColor.setUsage(THREE.DynamicDrawUsage);
     this.hide = new THREE.InstancedBufferAttribute(new Float32Array(nearMax), 1); this.hide.setUsage(THREE.DynamicDrawUsage); nearGeo.setAttribute('aHide', this.hide);
     this.hidden = new Map([[this.trees, new Float32Array(this.trees.userData.max)], [this.hill, new Float32Array(this.hill.userData.max)]]); // repli en cours, par arbre
+    this.fallState = new Map([[this.trees, new Uint8Array(this.trees.userData.max)], [this.hill, new Uint8Array(this.hill.userData.max)]]); // 0 debout, 1 abattu, 2 disparu
+    this.casterSrc = new Int32Array(casterMax); // arbre recopié dans chaque ombre
     this.casters = new THREE.InstancedMesh(spruceShadowGeometry(), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false }), casterMax);
     this.casters.castShadow = true; this.casters.frustumCulled = false; this.casters.count = 0; this.casters.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.casters.renderOrder = -5;
     this.nearMax = nearMax; this.range = 62; this.cand = [];
@@ -472,10 +476,18 @@ export class Forest {
     this.trees.count = Math.min(this.trees.userData.max, count); this.hill.count = Math.min(this.hill.userData.max, hillCount);
     this.nearMax = Math.min(this.near.instanceMatrix.count, nearMax); this.range = range;
   }
+  setFallState(im, i, state) { this.fallState.get(im)[i] = state; }
+  // Recopie la matrice d'un arbre (en train de tomber) vers son niveau proche et son ombre, sans attendre update().
+  sync(im, i) {
+    const src = im.instanceMatrix.array, cand = this.cand;
+    const copy = (to, n) => { const dst = to.instanceMatrix.array; for (let k = 0; k < 16; k++) dst[n * 16 + k] = src[i * 16 + k]; to.instanceMatrix.needsUpdate = true; };
+    for (let n = 0; n < cand.length; n++) if (cand[n].i === i && cand[n].im === im) copy(this.near, n);
+    if (im === this.trees) for (let n = 0; n < this.casters.count; n++) if (this.casterSrc[n] === i) copy(this.casters, n);
+  }
   // cam : position de la caméra ; fx, fz : centre des ombres. À appeler quelques fois par seconde.
   update(cam, fx, fz) {
     const MARGIN = 12, cand = this.cand, sel = (this.range + MARGIN) ** 2; cand.length = 0;
-    for (const im of [this.trees, this.hill]) { const a = im.instanceMatrix.array; for (let i = 0; i < im.count; i++) { const dx = a[i * 16 + 12] - cam.x, dz = a[i * 16 + 14] - cam.z, d2 = dx * dx + dz * dz; if (d2 < sel) cand.push({ im, i, d2, x: a[i * 16 + 12], z: a[i * 16 + 14], s: Math.hypot(a[i * 16], a[i * 16 + 2]) }); } }
+    for (const im of [this.trees, this.hill]) { const a = im.instanceMatrix.array, fallen = this.fallState.get(im); for (let i = 0; i < im.count; i++) { if (fallen[i] === 2) continue; const dx = a[i * 16 + 12] - cam.x, dz = a[i * 16 + 14] - cam.z, d2 = dx * dx + dz * dz; if (d2 < sel) cand.push({ im, i, d2, x: a[i * 16 + 12], z: a[i * 16 + 14], s: Math.hypot(a[i * 16], a[i * 16 + 2]) }); } }
     let R1 = this.range; cand.sort((a, b) => a.d2 - b.d2);
     if (cand.length > this.nearMax) { R1 = Math.max(14, Math.sqrt(cand[this.nearMax].d2) - MARGIN); cand.length = this.nearMax; }
     this.shared.uLod.value.set(R1 - 5, R1);
@@ -484,7 +496,7 @@ export class Forest {
     this.near.count = cand.length; this.near.instanceMatrix.needsUpdate = true; this.near.instanceColor.needsUpdate = true;
     // ombres : arbres autour du centre d'intérêt
     const src = this.trees.instanceMatrix.array, dst = this.casters.instanceMatrix.array, max = this.casters.instanceMatrix.count; let n = 0;
-    for (let i = 0; i < this.trees.count && n < max; i++) { const dx = src[i * 16 + 12] - fx, dz = src[i * 16 + 14] - fz; if (dx * dx + dz * dz < 72 * 72) { dst.set(src.subarray(i * 16, i * 16 + 16), n * 16); n++; } }
+    for (let i = 0; i < this.trees.count && n < max; i++) { if (this.fallState.get(this.trees)[i] === 2) continue; const dx = src[i * 16 + 12] - fx, dz = src[i * 16 + 14] - fz; if (dx * dx + dz * dz < 72 * 72) { dst.set(src.subarray(i * 16, i * 16 + 16), n * 16); this.casterSrc[n] = i; n++; } }
     this.casters.count = n; this.casters.instanceMatrix.needsUpdate = true;
     this.clear(this.lastCam || cam, this.lastCar, 0);
   }
@@ -502,7 +514,8 @@ export class Forest {
       const leaves = d < r ? 1 : d > r + 0.8 ? 0 : 1 - (d - r) / 0.8;
       // un tronc nu près de l'objectif dresse un poteau noir en plein écran : il s'efface aussi, sauf s'il est assez près de la voiture pour être heurté
       const pole = leaves >= 1 && Math.hypot(px, pz) < 9 && (!car || Math.hypot(t.x - car.x, t.z - car.z) > 3.5) ? 1 : 0;
-      const want = leaves + Math.max(trunk, pole), mem = this.hidden.get(t.im);
+      const want = this.fallState.get(t.im)[t.i] ? 0 : leaves + Math.max(trunk, pole); // un arbre abattu reste entier : on le voit tomber
+      const mem = this.hidden.get(t.im);
       let v = mem[t.i]; v += (want - v) * k; if (Math.abs(want - v) < 0.02) v = want; mem[t.i] = v;
       if (h[n] !== v) { h[n] = v; dirty = true; }
     });

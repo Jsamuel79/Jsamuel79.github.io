@@ -6,6 +6,7 @@ import { Grains } from './desert-fx.js';
 import { rng } from './desert-layout.js';
 import { ARCH, MESA, SPIRE, POND, CHEST, BOAT, CAIRNS, GLYPH_ANGLE, mesaRadius, footLevel, footRadius, siteHits, palmSpots, tuftSpots, pondDepth, rockLift, liftCamera } from './desert-sites.js';
 import { STRATA_GLSL, archGeometry, mesaGeometry, wallsGeometry, wellGeometry, cairnsGeometry, palmGeometry, tuftGeometry, weedGeometry, chestGeometry, CHEST_SIZE, PALM_HEIGHT } from './desert-geo.js';
+import { fellable } from './felling-logic.js';
 import { makeWeed, stepWeed, windSpeed, bounceCircle, carHit, respawn, outside } from './desert-tumble.js';
 
 const WEEDS = [14, 9, 5];   // boules par niveau de qualité
@@ -281,7 +282,9 @@ export async function makePlaces(ctx, ground) {
   };
   for (const variant of [0, 1]) {
     const spots = palms.filter((it) => it.variant === variant);
-    if (spots.length) instanced(oasis, spots, (light) => palmGeometry(variant, light), `desert-palm-${variant}`, 1);
+    if (!spots.length) continue;
+    const mesh = instanced(oasis, spots, (light) => palmGeometry(variant, light), `desert-palm-${variant}`, 1);
+    spots.forEach((it, i) => { it.part = { mesh, i }; });
   }
   const tufts = tuftSpots(ground, free);
   const grass = instanced(oasis, tufts, (light) => tuftGeometry(light), 'desert-grass', -1);
@@ -317,7 +320,10 @@ export async function makePlaces(ctx, ground) {
   } catch (e) { console.warn('desert boat', e); }
 
   // les obstacles des lieux (jamais de mur invisible : pas de barque, pas d'obstacle)
-  for (const c of siteHits(ground, palms, PALM_HEIGHT, boatThere)) colliders.add(c.x, c.z, c.r, 'desert-site', 0, c.h);
+  for (const c of siteHits(ground, palms, PALM_HEIGHT, boatThere)) {
+    const hit = colliders.add(c.x, c.z, c.r, 'desert-site', 0, c.h);
+    if (c.palm) hit.tree = fellable([c.palm.part], c.palm.y);
+  }
 
   // ---------- boules d'herbe sèche
   const rand = rng(404);

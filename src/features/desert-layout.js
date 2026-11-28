@@ -3,14 +3,15 @@
 // (top, pour les obstacles : la voiture en vol passe au-dessus), espace libre autour,
 // pente maximale, enfoncement, inclinaison sur la pente (0..1), « petit » (masqué de loin, réduit en qualité basse),
 // ombre : true = le modèle lui-même ; 'rock' | 'tree' | 'post' = forme simple à la place (modèles lourds).
+// fells : arbre que la voiture peut abattre (felling.js).
 export const KINDS = [
-  { name: 'quiver', file: 'arbre-carquois', count: 6, hit: 0.3, top: 3.2, room: 5.5, slope: 0.45, sink: 0.06, tilt: 0, scale: [0.85, 1.25], shadow: 'tree' },
+  { name: 'quiver', fells: true, file: 'arbre-carquois', count: 6, hit: 0.3, top: 3.2, room: 5.5, slope: 0.45, sink: 0.06, tilt: 0, scale: [0.85, 1.25], shadow: 'tree' },
   { name: 'saguaro', file: 'cactus-1', count: 20, hit: 0.28, top: 3.05, room: 4.2, slope: 0.55, sink: 0.08, tilt: 0, scale: [0.75, 1.3], shadow: true },
   { name: 'flower', file: 'cactus-2', count: 15, hit: 0.26, top: 2.25, room: 3.4, slope: 0.55, sink: 0.07, tilt: 0, scale: [0.8, 1.25], shadow: true },
   // les rochers allongés ont une collision faite de deux cercles le long de leur axe X (« long »)
   { name: 'boulders', file: 'rocher-desert-1', count: 12, hit: 0.62, top: 0.9, long: 0.6, room: 4, slope: 0.75, sink: 0.16, tilt: 0.8, scale: [0.9, 1.9], shadow: 'rock' },
   { name: 'block', file: 'rocher-desert-2', count: 20, hit: 0.52, top: 0.55, room: 2.6, slope: 0.75, sink: 0.1, tilt: 0.8, scale: [0.7, 1.5], shadow: 'rock' },
-  { name: 'snag', file: 'tronc-sec', count: 7, hit: 0.17, top: 2.1, room: 2.6, slope: 0.55, sink: 0.1, tilt: 0.25, scale: [0.8, 1.35], shadow: 'post', tint: [0.8, 0.66, 0.52] },
+  { name: 'snag', fells: true, file: 'tronc-sec', count: 7, hit: 0.17, top: 2.1, room: 2.6, slope: 0.55, sink: 0.1, tilt: 0.25, scale: [0.8, 1.35], shadow: 'post', tint: [0.8, 0.66, 0.52] },
   { name: 'pear', file: 'cactus-3', count: 18, hit: 0, room: 2, slope: 0.6, sink: 0.06, tilt: 0, scale: [0.7, 1.15], shadow: true, small: true },
   { name: 'barrel', file: 'cactus-boule', count: 34, hit: 0, room: 1.4, slope: 0.7, sink: 0.05, tilt: 0.4, scale: [0.6, 1.25], shadow: true, small: true },
   { name: 'bush', file: 'arbuste-sec', count: 20, hit: 0, room: 1.6, slope: 0.8, sink: 0.07, tilt: 0.6, scale: [0.6, 1.3], shadow: false, small: true },

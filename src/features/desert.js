@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { KINDS, layoutDesert, rng } from './desert-layout.js';
+import { fellable } from './felling-logic.js';
 import { Tracks, Grains, makeWindSand } from './desert-fx.js';
 import { clearSites } from './desert-sites.js';
 import { paintDunes } from './desert-sand.js';
@@ -61,7 +62,7 @@ async function build(ctx, group) {
   KINDS.forEach((kind, ki) => {
     const items = layout[kind.name], gltf = gltfs[ki];
     if (!gltf || !items.length) return;
-    const tints = items.map(() => 0.88 + r() * 0.2);
+    const tints = items.map(() => 0.88 + r() * 0.2), first = sets.length;
     gltf.scene.updateMatrixWorld(true);
     gltf.scene.traverse((o) => {
       if (!o.isMesh) return;
@@ -86,7 +87,13 @@ async function build(ctx, group) {
       group.add(proxy); sets.push({ mesh: proxy, kind, total: items.length, cast: true, proxy: true });
     }
     // la collision n'est posée que pour ce qui est visible
-    items.forEach((it, i) => { for (const h of it.hits) colliders.add(h.x, h.z, h.r, 'desert', i, h.h); });
+    const meshes = sets.slice(first); // modèle et ombre
+    items.forEach((it, i) => {
+      for (const h of it.hits) {
+        const c = colliders.add(h.x, h.z, h.r, 'desert', i, h.h);
+        if (kind.fells) c.tree = fellable(meshes.map(({ mesh }) => ({ mesh, i })), it.y);
+      }
+    });
   });
   return sets;
 }

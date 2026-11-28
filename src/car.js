@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { height, gradient, surface, biome, R_OPEN, LAKE, JUMPS, JUMP } from './terrain.js';
 import { colliders } from './collide.js';
+import { FALL_V, PUSH_T, PUSH_V, PUSH_GAP, pushTime } from './features/felling-logic.js';
 
 const G = 9.81;
 // Cotes du modèle (blender/voiture.py) : empattement 2,70 m, demi-voies 0,80 / 0,815 m, roues de 0,34 m de rayon.
@@ -155,6 +156,8 @@ export class Car {
     this.model = model; this.parts = model.userData.parts;
     this.grad = { x: 0, z: 0 }; this.surf = { type: 'grass', grip: 1, drag: 0.11, dust: [0.56, 0.48, 0.38], water: 0 };
     this.rpm = 0.12; this.gear = 1;
+    this.onFell = null; // posé par features/felling.js : sans lui, les arbres restent solides
+    this.clock = 0;     // s de physique, pour la poussée contre un arbre
     this.w = WHEELS.map(([lx, lz], i) => ({ lx, lz, front: lz > 0, g: 0, z: 0, load: 0, spin: 0, omega: 0, slip: 0, air: true, i }));
     this.reset();
   }
@@ -299,13 +302,17 @@ export class Car {
     const floor = height(this.x, this.z) - this.sink - 0.14;
     if (this.by < floor) { this.by = floor; if (this.vy < 0) this.vy *= -0.15; }
     // --- collisions : trois cercles (avant, centre, arrière) contre troncs et rochers
+    this.clock += dt;
+    const pushing = !inp.hand && (inp.throttle > 0.3 || inp.brake > 0.3) && Math.hypot(this.vx, this.vz) < PUSH_V;
     for (const off of OFFS) {
       const px = this.x + fx * off, pz = this.z + fz * off;
       colliders.query(px, pz, (c) => {
         const dx = px - c.x, dz = pz - c.z, d = Math.hypot(dx, dz), min = c.r + 0.95;
-        if (d < min && d > 1e-4) {
+        if (d < min + PUSH_GAP && d > 1e-4) {
           // en vol, un obstacle nettement sous la voiture ne l'arrête pas
           if (!this.grounded && this.by + off * this.pitch > height(c.x, c.z) + c.h + OVER) return;
+          if (c.tree && this.onFell && this.fell(c, dx / d, dz / d, off, d < min, pushing, dt)) return;
+          if (d >= min) return;
           const nx = dx / d, nz = dz / d; this.x += nx * (min - d); this.z += nz * (min - d);
           const vn = this.vx * nx + this.vz * nz;
           if (vn < 0) {
@@ -330,6 +337,23 @@ export class Car {
     }
     if (!this.grounded) this.vyAir = this.vy;
     this.y = this.grounded ? height(this.x, this.z) : this.by;
+  }
+
+  // Un arbre cède sous un choc assez fort (la voiture est freinée et marquée, mais passe) ou sous une poussée prolongée.
+  // (nx, nz) : du tronc vers le cercle de la voiture ; touch : contact réel, et non simple voisinage.
+  fell(c, nx, nz, off, touch, pushing, dt) {
+    const vn = this.vx * nx + this.vz * nz, hit = touch && -vn >= FALL_V;
+    if (!hit && !(pushing && pushTime(c.tree, this.clock, dt) >= PUSH_T)) return false;
+    colliders.remove(c);
+    let dx = -nx, dz = -nz, speed = 0;
+    if (hit) {
+      const v = Math.hypot(this.vx, this.vz); dx += this.vx / v; dz += this.vz / v; speed = -vn;
+      this.vx -= 0.4 * vn * nx; this.vz -= 0.4 * vn * nz; this.vx *= 0.9; this.vz *= 0.9; this.hit = Math.max(this.hit || 0, speed);
+      this.yawRate += clamp(off * (nx * Math.cos(this.yaw) - nz * Math.sin(this.yaw)) * speed * 0.17, -0.9, 0.9);
+      this.pitchRate -= Math.min(0.6, speed * 0.03) * Math.sign(off || 1);
+    }
+    this.onFell(c, dx, dz, speed);
+    return true;
   }
 
   // Pose le modèle : caisse selon pompage / tangage / roulis, chaque roue sur son sol dans la limite de son débattement.

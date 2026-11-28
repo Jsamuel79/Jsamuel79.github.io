@@ -155,7 +155,7 @@ export function siteHits(ground, palms, palmHeight, boat = true) {
     ...archFeet(), ...columnHits(MESA, ground), roundHit(SPIRE, ground), ...wallHits(),
     { x: WELL.x, z: WELL.z, r: WELL.r, h: 2.4 },
     ...CAIRNS.map(([x, z]) => ({ x, z, r: 0.34, h: 0.9 })),
-    ...palms.map((p) => ({ x: p.x, z: p.z, r: 0.34 * p.scale, h: palmHeight * 0.8 * p.scale })),
+    ...palms.map((p) => ({ x: p.x, z: p.z, r: 0.34 * p.scale, h: palmHeight * 0.8 * p.scale, palm: p })), // palm : abattable
     { x: CHEST.x, z: CHEST.z, r: 0.62, h: 0.8 },
     ...(boat ? [-1.3, 0, 1.3] : []).map((o) => ({ x: BOAT.x + Math.sin(BOAT.yaw) * o, z: BOAT.z + Math.cos(BOAT.yaw) * o, r: 0.55, h: 0.7 })),
   ];
